@@ -11,6 +11,39 @@ const initial = new URLSearchParams(window.location.search);
 const short = (value) => value ? value.slice(0, 6) + "…" + value.slice(-4) : "—";
 const button = "rounded-md border border-rule px-3 py-2 text-sm font-semibold disabled:opacity-50";
 
+function WalletRisk({ risk, result }) {
+  const row = result?.wallet_breakdown?.[risk.case_id];
+  const position = risk.account_data?.position;
+  const worst = risk.obligations?.find(o => o.address === risk.worst_obligation);
+  const ratio = position?.health_factor ?? risk.health_factor;
+  const boundary = worst?.liquidation_status ?? risk.account_data?.liquidation_status;
+  const available = risk.usable && (!result || !!row);
+  const level = available ? (risk.debt_free ? "Debt-free" : risk.level + " risk") : "Unavailable";
+  return <li className="border-t border-rule py-2 text-sm leading-6">
+    <div className="flex flex-wrap justify-between gap-1 font-semibold">
+      <span title={risk.account}>{short(risk.account)}</span>
+      <span className="capitalize">{level}{row?.points != null && ` · ${row.points}/6`}</span>
+    </div>
+    {!available && <p>{risk.usable ? "Account or case could not be matched uniquely." :
+      (typeof risk.details === "string" ? risk.details : "Incomplete account evidence.")}</p>}
+    {available && position && <>
+      <p>Collateral {usd(position.collateral_usd)} · Debt {usd(position.debt_usd)}</p>
+      <p>Liquidation threshold {position.liquidation_threshold_pct}% · Block {risk.observation?.block}</p>
+      {risk.recent_leverage && <p>Recent leverage increased the risk tier.</p>}
+      {risk.details?.reasons?.map(reason => <p key={reason}>{reason}</p>)}
+    </>}
+    {risk.slot != null && <p>Finalized slot {risk.slot} · {risk.obligation_count} obligations</p>}
+    {available && worst && <>
+      <p>Weakest obligation · {short(worst.address)}</p>
+      <p>Adjusted debt {usd(Number(worst.api_adjusted_usd))} · Liquidation limit {usd(Number(worst.api_limit_usd))}</p>
+      {worst.stale && <p>Stored valuation is older or marked stale. The tier uses refreshed Kamino figures.</p>}
+    </>}
+    {available && Number.isFinite(ratio) && <p>{worst ? "Kamino headroom" : "Pool health factor"} {ratio.toFixed(4)}</p>}
+    {available && !risk.debt_free && boundary && <p>{boundary.replaceAll("_", " ")} · Liquidation boundary 1.0</p>}
+    {risk.chain_time && <p className="text-xs text-ink-2">Chain time {risk.chain_time} · {risk.chain_age_seconds}s old at check</p>}
+  </li>;
+}
+
 function saveJson(filename, data) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   const link = document.createElement("a");
@@ -160,6 +193,12 @@ export default function EntryWorkflow({ symbol }) {
         <p className="font-semibold">{proposed ? "All five accounts must be low risk or verified debt-free" : "6 points per low-risk or verified debt-free account"}</p>
         {selection && <p>{cases.length} / 5 accounts linked{result && ` · ${result.usable_wallets} / 5 usable wallet reads`}</p>}
         {selection && <p>{selection.message || selection.reason || selection.error}</p>}
+        {!!selection?.wallets?.length && <>
+          <p className="mt-2 text-xs text-ink-2">These readings cover the selected lending accounts in this pool. Chain time does not establish the age of each oracle price. Ratios are rounded for display.</p>
+          <ul className="mt-2">{selection.wallets.map((risk, i) =>
+            <WalletRisk key={i} risk={risk} result={result} />)}</ul>
+          {result && result.usable_wallets !== 5 && <p>Stage B is incomplete. All five distinct accounts need usable readings.</p>}
+        </>}
       </Stage>
       <Stage letter="C" title="Historical review" max={proposed ? null : 20} points={result?.coverage_points} current={status.startsWith("C ·")}>
         <p className="font-semibold">{proposed ? "Five finalized exact reviews required" : "4 points per exact pre-transaction position with a final label"}</p>

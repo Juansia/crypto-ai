@@ -7,11 +7,22 @@ import httpx
 from eth_abi import encode, decode
 from eth_abi.exceptions import DecodingError
 from eth_utils import keccak
+from web3 import Web3
 
 from . import onchain
 
 MULTICALL = "0xca11bde05977b3631167028862be2a173976ca11"
 IMPLEMENTATION_SLOT = hex(int.from_bytes(keccak(text="eip1967.proxy.implementation"), "big") - 1)
+OUTPUTS = ("totalCollateralBase", "totalDebtBase", "availableBorrowsBase",
+           "currentLiquidationThreshold", "ltv", "healthFactor")
+# Use web3.py locally for the pool ABI. The existing async RPC client pins the
+# block and checks its hash again after the cohort and leverage history reads.
+WEB3 = Web3()
+POOL_ABI = WEB3.eth.contract(abi=[{
+    "type": "function", "name": "getUserAccountData", "stateMutability": "view",
+    "inputs": [{"name": "user", "type": "address"}],
+    "outputs": [{"name": name, "type": "uint256"} for name in OUTPUTS],
+}])
 ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, DecodingError,
           httpx.HTTPError, onchain.ChainError, asyncio.TimeoutError)
 
@@ -23,16 +34,20 @@ def unknown(reason):
 def call(pool, account):
     if not re.fullmatch(r"0x[0-9a-fA-F]{40}", account):
         raise ValueError("Invalid account")
-    return {**onchain.position_call(account), "to": pool}
+    return {"to": pool, "data": POOL_ABI.encode_abi("getUserAccountData", args=[Web3.to_checksum_address(account)])}
 
 
 def parse(raw):
     position = onchain.decode_position(raw, exact_scale=True)
-    words = decode(["uint256"] * 6, bytes.fromhex(raw[2:]))
+    words = WEB3.codec.decode(["uint256"] * len(OUTPUTS), bytes.fromhex(raw[2:]))
+    if words[3] > 10000 or words[4] > 10000:
+        raise ValueError("Invalid liquidation threshold or LTV in basis points")
     if (words[1] == 0) != (words[5] == onchain.NO_DEBT):
         raise ValueError("Debt and no-debt sentinel disagree")
     # Keep all 256 bits across browsers and JSON readers.
-    return dict(raw=raw, words=[str(x) for x in words], position=position)
+    return dict(raw=raw, words=[str(x) for x in words], position=position,
+                liquidation_status="no_debt" if not words[1] else
+                "below_threshold" if words[5] < 10**18 else "at_threshold" if words[5] == 10**18 else "above_threshold")
 
 
 async def positions(rpc, pool, accounts, tag, *, fallback=True):

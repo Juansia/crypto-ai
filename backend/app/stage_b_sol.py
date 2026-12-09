@@ -7,6 +7,7 @@ in ratios. They can predate interest accrual and current oracle prices.
 import base64
 from fractions import Fraction
 import hashlib
+import math
 import httpx
 
 from . import entry_sol as sol
@@ -41,7 +42,7 @@ def decode(item, owner, slot):
     active = [i for i in range(1208,2208,200) if u(i+88)]
     unpriced = (any(not u(i+104) or not u(i+120) for i in active) or
                 any(u(i+32,8) and not u(i+40) for i in range(96,1184,136)))
-    if bool(active)!=bool(data[2287]) or (not active and (debt or u(2224))):
+    if data[2287] not in (0,1) or bool(active)!=bool(data[2287]) or (not active and (debt or u(2224))):
         raise ValueError("Inconsistent stored debt")
     return dict(address=item["pubkey"],last_update_slot=updated,stale=bool(data[24]) or updated!=slot,
                 price_status=data[25],active_debt=bool(active),unpriced=unpriced,
@@ -70,6 +71,8 @@ def evaluate(owner, api, rpc):
             raise ValueError("Foreign obligation")
         account = by_id[row["obligationAddress"]]
         stats = row["refreshedStats"]
+        if not isinstance(row.get("borrows"), (list, dict)) or bool(row["borrows"]) != account["active_debt"]:
+            return dict(unknown,**meta,details="Borrow records disagree with finalized obligation debt.")
         def amount(k):
             value = Fraction(str(stats[k]))
             if value<0:
@@ -90,8 +93,12 @@ def evaluate(owner, api, rpc):
                     if field in position and Fraction(str(position[field]))<=0:
                         return dict(unknown,**meta,details="Missing or nonpositive price.")
         ratio = limit/adjusted
+        if not math.isfinite(float(ratio)):
+            raise ValueError("Invalid headroom")
         account.update(api_ratio=float(ratio),api_adjusted_usd=str(stats["userTotalBorrowBorrowFactorAdjusted"]),
-                       api_limit_usd=str(stats["borrowLiquidationLimit"]))
+                       api_limit_usd=str(stats["borrowLiquidationLimit"]),
+                       api_debt_usd=str(stats["userTotalBorrow"]),
+                       liquidation_status="below_threshold" if ratio<1 else "at_threshold" if ratio==1 else "above_threshold")
         ratios.append((ratio,account["address"]))
     if not ratios:
         return dict(usable=True,level="none",debt_free=True,**meta,

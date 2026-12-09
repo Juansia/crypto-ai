@@ -38,7 +38,13 @@ def test_from_coin_selection_to_after_independent_review(symbol, tmp_path, monke
     async def discover(*args):
         return {"cases": cases + [cases[0], dict(cases[1], asset_contract="foreign-token")]}
     async def risk(*args):
-        return {"usable": True, "debt_free": False, "level": "elevated" if args[-1]["case_id"] == "case-0" else "low"}
+        return {"usable": True, "debt_free": False, "slot": 123,
+                "observation": {"timestamp": int(datetime.now(timezone.utc).timestamp())},
+                "level": "elevated" if args[-1]["case_id"] == "case-0" else "low"}
+    async def block_time(http, method, params):
+        assert method == "getBlockTime" and params == [123]
+        return int(datetime.now(timezone.utc).timestamp())
+    monkeypatch.setattr(entry_sol, "_rpc", block_time)
     async def batch(http, rows, cutoff=None):
         return [await risk(c) for c in rows]
     async def market(asset, question, mode, profile):

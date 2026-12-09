@@ -1,5 +1,7 @@
 # Crypto AI
 
+[Stage B wallet analysis and scoring](STAGE_B_WALLET.md)
+
 A research website for seven-day simulated long positions in ETH, SOL, HYPE, AAVE and UNI. No real orders are placed.
 
 ## Run locally

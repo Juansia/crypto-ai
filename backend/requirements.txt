@@ -3,6 +3,7 @@ uvicorn[standard]
 httpx
 eth-abi>=5,<7
 eth-utils>=4,<7
+web3==7.16.0
 redis
 asyncpg
 python-dotenv

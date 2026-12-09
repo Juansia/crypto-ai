@@ -88,6 +88,9 @@ async def test_worst_position_and_unpriced_debt():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         result=await sol.wallet_risk(http,CASE)
         assert result["level"]=="elevated" and result["worst_obligation"]==rows[1]["obligationAddress"]
+        assert result["obligations"][1]["api_debt_usd"] == "1.5"
+        rows[0]["borrows"] = []
+        assert not (await sol.wallet_risk(http,CASE))["usable"]
         rows[0]["borrows"]=[{"oraclePrice":0}]
         assert not (await sol.wallet_risk(http,CASE))["usable"]
         rows[0]["borrows"]=[{}]

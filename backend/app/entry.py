@@ -1,5 +1,6 @@
 """Assemble one paper-entry decision from a selected market and a coin-specific lending cohort."""
 import asyncio
+from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -15,6 +16,7 @@ from . import stage_c_evidence as evidence
 
 POLICIES = ("pilot_v1", "proposed_v1", market_grade.VERSION, market_grade.ZONED)
 SIZE = 5
+MAX_CHAIN_AGE = 900
 THRESHOLD = 80
 MARKET_POINTS = {"approve": 50, "reduce": 35, "reject": 0}
 ROUTES = {
@@ -116,6 +118,21 @@ async def get_cases(http, redis, symbol, cutoff, cohort=None):
             "cases": cases, "discovery_id": token}
 
 
+def current_read(risk, stamp, now):
+    """Only live Stage B enforces wall-clock freshness. Replay uses saved evidence."""
+    if not risk.get("usable"):
+        return risk
+    valid = type(stamp) is int and 0 < stamp < 253402300800
+    age = int(now.timestamp()) - stamp if valid else None
+    result = {**risk, "checked_at": now.isoformat(), "chain_age_seconds": age,
+              "max_chain_age_seconds": MAX_CHAIN_AGE,
+              "chain_time": datetime.fromtimestamp(stamp, timezone.utc).isoformat() if valid else None}
+    if age is None or age > MAX_CHAIN_AGE or age < -30:
+        result.update(usable=False, debt_free=False, level="unknown",
+                      details="Chain observation time is missing, too old or in the future. No points assigned.")
+    return result
+
+
 async def wallet_reads(http, redis, symbol, cases):
     if symbol != "SOL":
         from . import entry_hype, entry_ethereum, stage_b_evm
@@ -125,7 +142,9 @@ async def wallet_reads(http, redis, symbol, cases):
             snapshots = await asyncio.wait_for(call, timeout=100)
         except asyncio.TimeoutError:
             snapshots = [stage_b_evm.unknown("Pinned cohort read timed out.") for _ in cases]
-        return [{**risk, "case_id": case["case_id"], "account": case["account"]}
+        now = datetime.now(timezone.utc)
+        return [{**current_read(risk, (risk.get("observation") or {}).get("timestamp"), now),
+                 "case_id": case["case_id"], "account": case["account"]}
                 for case, risk in zip(cases, snapshots)]
 
     async def read(case):
@@ -137,7 +156,17 @@ async def wallet_reads(http, redis, symbol, cases):
             risk = {"usable": False, "details": str(error) or "Wallet request timed out"}
         return {**risk, "case_id": case["case_id"], "account": case["account"]}
 
-    return list(await asyncio.gather(*(read(case) for case in cases)))
+    rows = await asyncio.gather(*(read(case) for case in cases))
+    from . import entry_sol
+    async def slot_time(slot):
+        try:
+            return await asyncio.wait_for(entry_sol._rpc(http, "getBlockTime", [slot]), timeout=20)
+        except (ValueError, asyncio.TimeoutError):
+            return None
+    slots = sorted({r["slot"] for r in rows if r.get("usable") and type(r.get("slot")) is int})
+    stamps = dict(zip(slots, await asyncio.gather(*(slot_time(s) for s in slots))))
+    now = datetime.now(timezone.utc)
+    return [current_read(r, stamps.get(r.get("slot")), now) for r in rows]
 
 
 def historical_cases(symbol, data):
@@ -168,12 +197,32 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
     levels = [plan.get(k) for k in ("stop_loss", "reference_entry", "take_profit")]
     valid = all(type(x) in (float, int) and math.isfinite(x) for x in levels) and 0 < levels[0] < levels[1] < levels[2]
     a = MARKET_POINTS.get(verdict)
+    def identity(address):
+        if not isinstance(address, str):
+            return ""
+        return address.lower() if address.startswith(("0x", "0X")) else address
+    counts = Counter(r["case_id"] for r in risks)
+    owners = Counter(identity(c["account"]) for c in cases)
+    ids = Counter(c["case_id"] for c in cases)
     by_id = {r["case_id"]: r for r in risks}
-    usable = [by_id[c["case_id"]] for c in cases if c["case_id"] in by_id
-              and by_id[c["case_id"]].get("account") == c["account"] and by_id[c["case_id"]].get("usable") is True
-              and (by_id[c["case_id"]].get("level") in ("low", "elevated", "high")
-                   or by_id[c["case_id"]].get("debt_free") is True)]
-    qualified = sum(r.get("level") == "low" or r.get("debt_free") is True for r in usable)
+    usable = []
+    for c in cases:
+        key, owner = c["case_id"], identity(c["account"])
+        r = by_id.get(key, {})
+        if key in (None, "") or not owner or ids[key]!=1 or owners[owner]!=1 or counts[key]!=1:
+            continue
+        if identity(r.get("account") or "") != owner or r.get("usable") is not True:
+            continue
+        free = r.get("debt_free") is True
+        if (free and r.get("level") in ("none", "low")) or (
+                not free and r.get("level") in ("low", "elevated", "high")):
+            usable.append(r)
+    wallet_breakdown = {}
+    for r in usable:
+        qualifies = r.get("level") == "low" or r.get("debt_free") is True
+        wallet_breakdown[r["case_id"]] = {"qualifies": qualifies,
+            "points": None if policy_version == "proposed_v1" else (6 if qualifies else 0)}
+    qualified = sum(row["qualifies"] for row in wallet_breakdown.values())
     reviewed = sum(c.get("pre_state_exact") is True and c.get("review_final") is True for c in cases)
     missing = []
     graded = policy_version in (market_grade.VERSION, market_grade.ZONED)
@@ -217,6 +266,7 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
         return {"policy_version": policy_version, "decision": "WAIT" if missing or blockers else "ENTER",
                 "score": None, "review_coverage": 100 * len(exact) / SIZE, "coverage_points": 0,
                 "market_points": None, "wallet_points": None, "usable_wallets": len(usable),
+                "wallet_breakdown": wallet_breakdown,
                 "reviewed_cases": len(exact), "missing_requirements": missing, "blocking_reasons": blockers,
                 "missing": missing + blockers}
     return {"policy_version": policy_version, "review_coverage": 100 * reviewed / SIZE,
@@ -224,5 +274,6 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
             "score": total, "threshold": THRESHOLD, "market_points": a if valid or graded else None,
             **({"market_grade": grade, "blocking_reasons": blockers} if graded else {}),
             "wallet_points": qualified * 6 if len(usable) == SIZE else None,
+            "wallet_breakdown": wallet_breakdown,
             "coverage_points": reviewed * 4, "usable_wallets": len(usable), "reviewed_cases": reviewed,
             "missing": missing + blockers}
