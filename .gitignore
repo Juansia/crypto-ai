@@ -1,0 +1,14 @@
+.env*
+!.env.example
+.venv/
+.minicheck/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+backend/experiments/results/
+backend/experiments/intent/
+*.log
+*.pem
+*.key
+*.docx

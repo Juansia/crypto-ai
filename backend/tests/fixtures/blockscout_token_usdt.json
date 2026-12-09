@@ -1,0 +1,15 @@
+{
+ "address_hash": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+ "circulating_market_cap": "175781077331.45593",
+ "circulating_supply": null,
+ "decimals": "6",
+ "exchange_rate": "0.999076",
+ "holders_count": "17135421",
+ "icon_url": "https://assets.coingecko.com/coins/images/325/small/Tether.png?1696501661",
+ "name": "Tether",
+ "reputation": "ok",
+ "symbol": "USDT",
+ "total_supply": "84296691994493958",
+ "type": "ERC-20",
+ "volume_24h": "53853039850.974434"
+}

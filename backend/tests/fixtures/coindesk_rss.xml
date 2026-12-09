@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" version="2.0">
+  <channel>
+    <title>CoinDesk: Bitcoin, Ethereum, Crypto News and Price Data</title>
+    <link>https://www.coindesk.com/</link>
+    <atom:link rel="self" type="application/rss+xml" href="https://www.coindesk.com/arc/outboundfeeds/rss"/>
+    <item>
+      <title><![CDATA[Warren: What is White House doing to prevent a repeat of teleprompter's Trump bets?]]></title>
+      <link>https://www.coindesk.com/policy/2026/11/10/warren-what-is-white-house-doing-to-prevent-a-repeat-of-teleprompter-s-trump-bets</link>
+      <media:content url="https://cdn.sanity.io/images/s3y3vcno/production/0744d990d8ce75f33bcf36b051a9938919a56037-5491x3661.jpg?fm=jpg&amp;w=800&amp;h=450&amp;crop=focalpoint&amp;fit=clip" type="image/*" medium="image"/>
+      <guid isPermaLink="false">0eca8386-93f5-49bf-b5a9-77ab54e72e2a</guid>
+      <pubDate>Tue, 10 Nov 2026 20:36:33 +0000</pubDate>
+      <dc:creator>Jesse Hamilton</dc:creator>
+      <content:encoded/>
+      <category domain="https://www.coindesk.com/policy"><![CDATA[Policy]]></category>
+    </item>
+    <item>
+      <title><![CDATA[Goldman Sachs, Citi among banks said to commit $270 million to stablecoin venture]]></title>
+    </item>
+  </channel>
+</rss>

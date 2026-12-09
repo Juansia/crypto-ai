@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+/* Sans = computed by code. Serif = written by the model (and checked by the gate). */
+@theme {
+  --font-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader", ui-serif, Georgia, serif;
+
+  --color-paper: #edf0ee;
+  --color-surface: #ffffff;
+  --color-ink: #10262a;
+  --color-ink-2: #4a5d60;
+  --color-ink-3: #6f7f81;
+  --color-rule: #d5dbd8;
+  --color-accent: #2a78d6;
+
+  /* Chart series (validated categorical slots 1-3). */
+  --color-series-1: #2a78d6;
+  --color-series-2: #eb6834;
+  --color-series-3: #1baf7a;
+
+  /* Status: always paired with a glyph and a label. */
+  --color-good: #0ca30c;
+  --color-critical: #d03b3b;
+  --color-warning: #fab219;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+.entry-stage {
+  --stage-color: #205985;
+  --stage-tint: #edf5fa;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 1rem;
+  border: 1px solid var(--color-rule);
+  border-top: 3px solid var(--stage-color);
+  border-radius: .5rem;
+  background: var(--stage-tint);
+}
+
+.stage-B {
+  --stage-color: #196352;
+  --stage-tint: #eff7f3;
+}
+
+.stage-C {
+  --stage-color: #815619;
+  --stage-tint: #faf5ec;
+}
+
+.stage-letter {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: .35rem;
+  background: var(--stage-color);
+  color: white;
+}
+
+.entry-stage[aria-current="step"] {
+  outline: 2px solid var(--stage-color);
+  outline-offset: -2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

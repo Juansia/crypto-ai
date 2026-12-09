@@ -1,0 +1,164 @@
+"""Exchange independent labels against the same SQLite round used by the dashboard."""
+import argparse
+import json
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from app import entry
+from app.stage_c_evidence import BOOK, SCHEMA, canonical, digest, immutable
+from experiments import annotation
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def write(path, obj):
+    immutable(path, canonical(obj) + "\n")
+
+
+def inputs(folder):
+    manifest = load(folder / "manifest.json")
+    symbol, cohort = manifest["symbol"], manifest["cohort"]
+    state = entry.saved_inputs(symbol, cohort)
+    check = {c["id"]: digest(c["entry_case"]) for c in state[0]}
+    if manifest["packets"] != check or manifest["codebook_version"] != BOOK:
+        raise ValueError("Manifest or round fingerprint mismatch")
+    return manifest, state, entry.round_path(symbol, cohort)
+
+
+def export(symbol, cohort, folder, timestamp):
+    frozen, classes, source = entry.saved_inputs(symbol, cohort)
+    if "DISTRESS_LIQUIDATION" not in classes:
+        raise ValueError("Replay the cohort under the risk codebook first")
+    tasks, hashes = [], {}
+    for case in sorted(frozen, key=lambda item: item["id"]):
+        p = case["entry_case"]
+        h = digest(p)
+        hashes[p["id"]] = h
+        write(folder / "packets" / (h + ".json"), p)
+        tasks.append({"data": {"case_id": p["id"], "packet_hash": h, "cohort": cohort,
+                               "evidence": json.dumps(p, ensure_ascii=False, sort_keys=True, indent=2)}})
+    write(folder / "tasks.json", tasks)
+    view = ET.Element("View")
+    ET.SubElement(view, "Text", name="packet", value="$evidence")
+    choices = ET.SubElement(view, "Choices", name="intent", toName="packet", choice="single", required="true")
+    for key in classes:
+        ET.SubElement(choices, "Choice", value=key)
+        ET.SubElement(view, "Header", value=f"{key}: {source['codebook'][key]}")
+    ET.SubElement(view, "Header", value="For distress, enter one exact ID from distress_citations.")
+    ET.SubElement(view, "TextArea", name="evidence_citation", toName="packet", rows="1")
+    immutable(folder / "label_config.xml", ET.tostring(view, encoding="unicode"))
+    write(folder / "manifest.json", {"schema_version": SCHEMA, "codebook_version": BOOK, "symbol": symbol,
+                                      "cohort": cohort, "observed_at": entry.timestamp(timestamp).isoformat(), "packets": hashes})
+
+
+def import_file(folder, role, path):
+    manifest, state, db = inputs(folder)
+    raw = load(path)
+    if isinstance(raw, list):
+        rows, people = [], set()
+        for task in raw:
+            annotations = [a for a in task["annotations"] if not a.get("was_cancelled")]
+            if len(annotations) != 1:
+                raise ValueError("Expected one completed independent annotation per task")
+            a = annotations[0]
+            person = a["completed_by"]
+            if isinstance(person, dict):
+                person = person.get("email") or person.get("id")
+            if person is None:
+                raise ValueError("Missing Label Studio identity")
+            people.add(str(person))
+            values = {r["from_name"]: r["value"] for r in a["result"]}
+            label, = values["intent"]["choices"]
+            data = task["data"]
+            if digest(json.loads(data["evidence"])) != data["packet_hash"]:
+                raise ValueError("Edited Label Studio evidence")
+            rows.append({**data, "label": label, "evidence_citation": "\n".join(values.get("evidence_citation", {}).get("text", []))})
+        if len(people) != 1:
+            raise ValueError("One reviewer identity per export required")
+        identity, = people
+    else:
+        identity, rows = raw["reviewer_id"], raw["cases"]
+    reviews = {}
+    for row in rows:
+        cid = row["case_id"]
+        if cid in reviews or manifest["packets"].get(cid) != row["packet_hash"] or row["cohort"] != manifest["cohort"]:
+            raise ValueError("Duplicate, unknown or stale packet")
+        label = row["label"].strip().upper()
+        if label == "INSUFFICIENT_EVIDENCE":
+            label = "INSUFFICIENT"
+        reviews[cid] = {"label": label, "evidence": row.get("evidence", "") if not isinstance(raw, list) else "",
+                        "evidence_citation": row.get("evidence_citation", "").strip()}
+    if not isinstance(identity, (str, int)) or isinstance(identity, bool) or not str(identity).strip():
+        raise ValueError("Missing reviewer identity")
+    annotation.import_submission(role, str(identity).strip(), reviews, *state, path=db)
+
+
+def status(folder):
+    manifest, state, db = inputs(folder)
+    ev = annotation.evaluation(*state, path=db)
+    pending, final, initial = [], {}, ev["initial_labels"]
+    if initial:
+        submitted = {
+            role: {c["id"]: c for c in annotation.reviewer_view(role, *state, path=db)["cases"]}
+            for role in annotation.REVIEWERS
+        }
+        for cid, label in initial["A"].items():
+            if initial["B"][cid] == label:
+                final[cid] = {"label": label, "resolution": "agreement", "packet_hash": manifest["packets"][cid],
+                              "initial_reviews": {role: {k: submitted[role][cid].get(k) for k in
+                                                  ("label", "evidence", "evidence_citation")} for role in submitted}}
+        for c in annotation.adjudicator_view(*state, path=db)["cases"]:
+            if c["decision"]:
+                final[c["id"]] = {**c["decision"], "resolution": "adjudicated", "adjudication_reason": c["decision"]["reason"],
+                                  "packet_hash": manifest["packets"][c["id"]], "initial_reviews": c["initial"]}
+            else:
+                pending.append({"case_id": c["id"], "packet_hash": manifest["packets"][c["id"]], "initial": c["initial"]})
+    return ev, pending, final
+
+
+def publish_status(folder, out):
+    manifest, _, _ = inputs(folder)
+    ev, queue, final = status(folder)
+    head = {k: manifest[k] for k in ("cohort", "schema_version", "codebook_version", "observed_at")}
+    write(out / "adjudication_queue.json", {**head, "status": ev["status"], "cases": queue})
+    write(out / "finalized_cases.json", {**head, "submitted": ev["submitted"], "cases": final})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("export")
+    for key in ("symbol", "cohort", "observed_at"):
+        p.add_argument(key)
+    p.add_argument("folder", type=Path)
+    for name in ("import", "adjudicate", "status"):
+        p = sub.add_parser(name)
+        p.add_argument("folder", type=Path)
+        if name == "import":
+            p.add_argument("role", choices=["A", "B"])
+        if name != "status":
+            p.add_argument("file", type=Path)
+        p.add_argument("out", type=Path)
+    a = parser.parse_args(argv)
+    if a.action == "export":
+        return export(a.symbol, a.cohort, a.folder, a.observed_at)
+    if a.action == "import":
+        import_file(a.folder, a.role, a.file)
+    elif a.action == "adjudicate":
+        doc = load(a.file)
+        manifest, state, db = inputs(a.folder)
+        if doc["cohort"] != manifest["cohort"]:
+            raise ValueError("Wrong cohort for adjudication")
+        round_id = annotation.evaluation(*state, path=db)["round_id"]
+        for c in doc["cases"]:
+            if c["packet_hash"] != manifest["packets"][c["case_id"]]:
+                raise ValueError("Stale adjudication")
+            annotation.adjudicate(round_id, c["case_id"], c["label"].upper(), c["adjudication_reason"],
+                                  c["adjudicator"], *state, path=db, evidence_citation=c.get("evidence_citation"))
+    publish_status(a.folder, a.out)
+
+
+if __name__ == "__main__":
+    main()

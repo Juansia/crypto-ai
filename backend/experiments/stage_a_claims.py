@@ -1,0 +1,87 @@
+"""Blinded human claim audit and independent, optional MiniCheck scores."""
+import argparse
+import json
+import re
+from pathlib import Path
+from app.stage_a_artifacts import digest, leaves, stamp, write
+
+LABELS={"supported","contradicted","insufficiently_evidenced","nonfactual"}
+TREND=re.compile(r"\b(rose|fell|increased|decreased|rising|falling|improved|worsened)\b",re.I)
+
+
+def atomic(text):
+    # Split on clause boundaries; preserve enumerations such as "ETH and SOL".
+    return [s.strip(" ,") for s in re.split(r"(?<=[.!?])\s+|;\s*|\s+(?:and|but|while|whereas)\s+(?=[^.,;!?]{0,55}\b(?:rose|fell|is|are|was|were|increased|decreased|remains?)\b)",text,flags=re.I) if s.strip()]
+
+
+def packet(raw,view,snapshot_id,manifest,when):
+    claims=[]
+    structured=raw.get("claims",[])
+    note={k:raw[k] for k in ("bull_case","bear_case","answer","risk_notes") if k in raw}
+    visible_fields=dict(leaves(view))
+    passages=list(dict.fromkeys(t for s in [*note.values(),*[c["claim_text"] for c in structured]] for t in atomic(s)))
+    for i,text in enumerate(passages):
+        links=[c for c in structured if text in atomic(c["claim_text"])]
+        paths=list(dict.fromkeys(p for c in links for p in c["snapshot_field_paths"] if p in visible_fields))
+        sources=[manifest.get(p,manifest.get(p+".title",{})).get("source","missing_link") for p in paths]
+        claims.append({"claim_id":digest([snapshot_id,i,text]),"text":text,"snapshot_id":snapshot_id,
+                       "field_path":paths or ["missing_link"],"source":sources or ["missing_link"],
+                       "unit_or_window":[c["unit_or_window"] for c in links] or ["missing_link"],
+                       "requires_multi_timestamp":bool(TREND.search(text)),"label":""})
+    return {**stamp(when),"snapshot_id":snapshot_id,"note":note,"evidence":view,"claims":claims,
+            "blinding_note":"Explicit venue citations may identify supplementary evidence."}
+
+
+def audit(packet,labels):
+    expected={c["claim_id"] for c in packet["claims"]}
+    if not isinstance(labels,dict) or not labels.keys()<=expected or any(v not in LABELS for v in labels.values()):
+        raise ValueError("Invalid claim ID or review label")
+    factual=[v for v in labels.values() if v!="nonfactual"]
+    denom=len(expected)-sum(v=="nonfactual" for v in labels.values())
+    return {"factual_labeled":len(factual),"pending":len(expected)-len(labels),
+            "annotation_coverage":len(factual)/denom if denom else None,
+            "supported_rate":factual.count("supported")/len(factual) if factual else None,
+            "decidable_fraction":sum(v!="insufficiently_evidenced" for v in factual)/len(factual) if factual else None}
+
+
+def submission_template(packet):
+    return {**stamp(packet["utc_timestamp"]), "packet_hash":digest(packet),
+            "allowed_labels":sorted(LABELS), "labels":{c["claim_id"]:"" for c in packet["claims"]}}
+
+
+def minicheck(packet,checker,labels):
+    audit(packet,labels)
+    rows=packet["claims"]
+    doc=json.dumps(packet["evidence"],sort_keys=True,ensure_ascii=False)
+    predicted,probs,*_=checker.score(docs=[doc]*len(rows),claims=[r["text"] for r in rows]) if rows else ([],[])
+    scores=[{"claim_id":r["claim_id"],"support_score":float(p),"prediction":bool(v)}
+            for r,v,p in zip(rows,predicted,probs,strict=True)]
+    paired=[s["prediction"]==(labels[s["claim_id"]]=="supported") for s in scores
+            if labels.get(s["claim_id"]) in ("supported","contradicted")]
+    return {"checker":"lytang/MiniCheck-Flan-T5-Large","scores":scores,"paired_decidable":len(paired),
+            "agreement":sum(paired)/len(paired) if paired else None}
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode",choices=("import","minicheck"))
+    for name in ("packet","labels","output"):
+        parser.add_argument(name,type=Path)
+    a=parser.parse_args()
+    p=json.loads(a.packet.read_bytes())
+    doc=json.loads(a.labels.read_bytes())
+    if doc["packet_hash"]!=digest(p):
+        raise ValueError("The annotations refer to a different packet")
+    if not isinstance(doc["labels"],dict):
+        parser.error("labels must map claim IDs to review labels")
+    labels={k:v for k,v in doc["labels"].items() if v!=""}
+    result=audit(p,labels)
+    if a.mode=="minicheck":
+        try:
+            from minicheck.minicheck import MiniCheck
+        except ImportError:
+            parser.error("MiniCheck scoring requires the optional MiniCheck package and model weights.")
+        result=minicheck(p,MiniCheck(model_name="flan-t5-large"),labels)
+    if a.output.exists() or a.output.resolve() in (a.packet.resolve(),a.labels.resolve()):
+        parser.error("Choose a new output file")
+    write(a.output,{**stamp(p["utc_timestamp"]),"kind":a.mode,"packet_hash":digest(p),**result})

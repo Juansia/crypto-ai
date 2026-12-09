@@ -1,0 +1,15 @@
+{
+ "address_hash": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+ "circulating_market_cap": "4326766505.399669",
+ "circulating_supply": null,
+ "decimals": "18",
+ "exchange_rate": "2065.91",
+ "holders_count": "3351251",
+ "icon_url": "https://assets.coingecko.com/coins/images/2518/small/weth.png?1696503332",
+ "name": "WETH",
+ "reputation": "ok",
+ "symbol": "WETH",
+ "total_supply": "2094071789973898216558865",
+ "type": "ERC-20",
+ "volume_24h": "533923450.4800944"
+}

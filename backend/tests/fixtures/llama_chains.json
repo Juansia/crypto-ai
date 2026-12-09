@@ -1,0 +1,5 @@
+[
+  {"chainId": 1, "cmcId": "1027", "gasTokenGeckoId": "ethereum", "gecko_id": "ethereum", "name": "Ethereum", "tokenSymbol": "ETH", "tvl": 40874994460.78059},
+  {"chainId": null, "cmcId": "32196", "gasTokenGeckoId": "hyperliquid", "gecko_id": "hyperliquid", "name": "Hyperliquid L1", "tokenSymbol": "HYPE", "tvl": 2321284611.868522},
+  {"chainId": null, "cmcId": "5426", "gasTokenGeckoId": "solana", "gecko_id": "solana", "name": "Solana", "tokenSymbol": "SOL", "tvl": 5060349749.265568}
+]

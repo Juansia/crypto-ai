@@ -1,0 +1,10 @@
+[
+  {"universe": [
+    {"marginTableId": 55, "maxLeverage": 25, "name": "ETH", "szDecimals": 4},
+    {"marginTableId": 52, "maxLeverage": 10, "name": "HYPE", "szDecimals": 2}
+  ]},
+  [
+    {"dayBaseVlm": "662645.9185", "dayNtlVlm": "1368163437.8366997242", "funding": "0.0000097772", "impactPxs": ["2064.8", "2064.9"], "markPx": "2064.9", "midPx": "2064.85", "openInterest": "760271.3295999999", "oraclePx": "2065.86", "premium": "-0.0004646975", "prevDayPx": "2114.3"},
+    {"dayBaseVlm": "6328978.4400000041", "dayNtlVlm": "458638443.4696602821", "funding": "0.0000125", "impactPxs": ["71.965", "71.9686"], "markPx": "71.955", "midPx": "71.9655", "openInterest": "21344205.1799999885", "oraclePx": "71.954", "premium": "0.0001528754", "prevDayPx": "73.84"}
+  ]
+]

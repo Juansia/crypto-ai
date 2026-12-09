@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+httpx
+eth-abi>=5,<7
+eth-utils>=4,<7
+redis
+asyncpg
+python-dotenv
+instructor>=1.7,<2
+hyperliquid-python-sdk>=0.15,<1
+pandas
+
+# tests
+pytest
+fakeredis

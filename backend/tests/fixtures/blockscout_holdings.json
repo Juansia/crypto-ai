@@ -1,0 +1,119 @@
+{
+ "items": [
+  {
+   "token": {
+    "address_hash": "0x4d5F47FA6A74757f35C14fD3a6Ef8E3C9BC514E8",
+    "circulating_market_cap": "4809998709.759937",
+    "circulating_supply": null,
+    "decimals": "18",
+    "exchange_rate": "2047.44",
+    "holders_count": "47463",
+    "name": "Aave v3 WETH",
+    "reputation": "ok",
+    "symbol": "AWETH",
+    "total_supply": "2115387377880335823411051",
+    "type": "ERC-20",
+    "volume_24h": "0"
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "7999999999999999999"
+  },
+  {
+   "token": {
+    "address_hash": "0x2b591e99afE9f32eAA6214f7B7629768c40Eeb39",
+    "circulating_market_cap": "0",
+    "circulating_supply": null,
+    "decimals": "8",
+    "exchange_rate": "0.00050212",
+    "holders_count": "8985711",
+    "name": "HEX",
+    "reputation": "ok",
+    "symbol": "HEX",
+    "total_supply": "5866068163337166668",
+    "type": "ERC-20",
+    "volume_24h": "32419.51751085286"
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "100000000"
+  },
+  {
+   "token": {
+    "address_hash": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "circulating_market_cap": "4294581024.847393",
+    "circulating_supply": null,
+    "decimals": "18",
+    "exchange_rate": "2052.59",
+    "holders_count": "3351249",
+    "name": "WETH",
+    "reputation": "ok",
+    "symbol": "WETH",
+    "total_supply": "2094307272355757028472594",
+    "type": "ERC-20",
+    "volume_24h": "518368633.7728315"
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "100000000000"
+  },
+  {
+   "token": {
+    "address_hash": "0x73A15FeD60Bf67631dC6cd7Bc5B6e8da8190aCF5",
+    "circulating_market_cap": "538242856.3882095",
+    "circulating_supply": null,
+    "decimals": "18",
+    "exchange_rate": "0.998151",
+    "holders_count": "123115",
+    "name": "Usual USD",
+    "reputation": "ok",
+    "symbol": "USD0",
+    "total_supply": "539214088733599314899416816",
+    "type": "ERC-20",
+    "volume_24h": "630063.480342043"
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "100000000000000"
+  },
+  {
+   "token": {
+    "address_hash": "0xF4C792c1C10d3A67249382535e9bB93FEa0aE33d",
+    "circulating_market_cap": null,
+    "circulating_supply": null,
+    "decimals": "6",
+    "exchange_rate": null,
+    "holders_count": "60959",
+    "name": "U\u206fS\u206fD\u03a4",
+    "reputation": "ok",
+    "symbol": "U\u206fS\u206fD\u03a4",
+    "total_supply": "1000000000000000000000000",
+    "type": "ERC-20",
+    "volume_24h": null
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "1000000000000000000000000"
+  },
+  {
+   "token": {
+    "address_hash": "0xC26Cdfca6999D2Aa45Ab09ae2E4e9458B2fa18a2",
+    "circulating_market_cap": null,
+    "circulating_supply": null,
+    "decimals": "18",
+    "exchange_rate": null,
+    "holders_count": "444649",
+    "name": "AILife",
+    "reputation": "ok",
+    "symbol": "AILife",
+    "total_supply": "10000000000000000000000000000000",
+    "type": "ERC-20",
+    "volume_24h": null
+   },
+   "token_id": null,
+   "token_instance": null,
+   "value": "6000000000000000000"
+  }
+ ],
+ "next_page_params": null
+}

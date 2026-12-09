@@ -1,0 +1,224 @@
+{
+  "kind": "synthetic",
+  "rows": [
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXETHPERP",
+      "field": "bid_ask_spread",
+      "unit": "USD/base",
+      "value": 0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXETHPERP",
+      "field": "open_interest_usd",
+      "unit": "USD",
+      "value": 15000,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXETHPERP",
+      "field": "volume_24h_usd",
+      "unit": "USD",
+      "value": 23000,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "window_start": "2026-11-24T09:42:00Z",
+      "window_end": "2026-11-25T09:42:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXETHPERP",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": -0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXSOLPERP",
+      "field": "bid_ask_spread",
+      "unit": "USD/base",
+      "value": 0.02,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXSOLPERP",
+      "field": "open_interest_usd",
+      "unit": "USD",
+      "value": 15001,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXSOLPERP",
+      "field": "volume_24h_usd",
+      "unit": "USD",
+      "value": 23001,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "window_start": "2026-11-24T09:42:00Z",
+      "window_end": "2026-11-25T09:42:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXSOLPERP",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": -0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXHYPEPERP",
+      "field": "bid_ask_spread",
+      "unit": "USD/base",
+      "value": 0.03,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXHYPEPERP",
+      "field": "open_interest_usd",
+      "unit": "USD",
+      "value": 15002,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXHYPEPERP",
+      "field": "volume_24h_usd",
+      "unit": "USD",
+      "value": 23002,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "window_start": "2026-11-24T09:42:00Z",
+      "window_end": "2026-11-25T09:42:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXHYPEPERP",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": -0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXAAVEPERP",
+      "field": "bid_ask_spread",
+      "unit": "USD/base",
+      "value": 0.04,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXAAVEPERP",
+      "field": "open_interest_usd",
+      "unit": "USD",
+      "value": 15003,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXAAVEPERP",
+      "field": "volume_24h_usd",
+      "unit": "USD",
+      "value": 23003,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "window_start": "2026-11-24T09:42:00Z",
+      "window_end": "2026-11-25T09:42:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXAAVEPERP",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": -0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXUNIPERP",
+      "field": "bid_ask_spread",
+      "unit": "USD/base",
+      "value": 0.05,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXUNIPERP",
+      "field": "open_interest_usd",
+      "unit": "USD",
+      "value": 15004,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXUNIPERP",
+      "field": "volume_24h_usd",
+      "unit": "USD",
+      "value": 23004,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "window_start": "2026-11-24T09:42:00Z",
+      "window_end": "2026-11-25T09:42:00Z"
+    },
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "KXUNIPERP",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": -0.01,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    }
+  ],
+  "hyperliquid_rows": [
+    {
+      "source": "SYNTHETIC fixture",
+      "ticker": "ETH",
+      "field": "settled_funding_rate",
+      "unit": "percent/window",
+      "value": 0.02,
+      "observed_at": "2026-11-25T09:42:00Z",
+      "available_at": "2026-11-25T09:43:00Z",
+      "rate_convention": "positive_longs_pay", "settled": true,
+      "window_start": "2026-11-25T08:00:00Z",
+      "window_end": "2026-11-25T09:00:00Z"
+    }
+  ]
+}

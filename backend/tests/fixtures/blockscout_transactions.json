@@ -1,0 +1,459 @@
+{
+ "items": [
+  {
+   "priority_fee": "35045400000000",
+   "is_pending_update": false,
+   "result": "success",
+   "hash": "0xecf36cddf394b608bfaa81d3dcac8e04e5f758c5582895c363c8b1837b97e20b",
+   "max_fee_per_gas": "687300000",
+   "revert_reason": null,
+   "confirmation_duration": [
+    0,
+    12000.0
+   ],
+   "transaction_burnt_fee": "3334729149752",
+   "type": 2,
+   "token_transfers_overflow": null,
+   "confirmations": 171,
+   "position": 180,
+   "max_priority_fee_per_gas": "600000000",
+   "transaction_tag": null,
+   "created_contract": null,
+   "value": "0",
+   "from": {
+    "ens_domain_name": null,
+    "hash": "0x5DaFaAb9D78E78b621f6A8e1c3F8fD93640E1381",
+    "implementations": [],
+    "is_contract": false,
+    "is_scam": false,
+    "is_verified": false,
+    "metadata": null,
+    "name": null,
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "gas_used": "58409",
+   "status": "ok",
+   "to": {
+    "ens_domain_name": null,
+    "hash": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    "implementations": [],
+    "is_contract": true,
+    "is_scam": false,
+    "is_verified": true,
+    "metadata": {
+     "tags": [
+      {
+       "meta": {
+        "projectName": "Tether",
+        "tagUrl": "https://app.klerosscout.eth.limo/#/?registry=Single_Tags&itemdetails=0xca4f86e999bee421567b4e8a094a7dff96fa821e9023a63b87f12b64d2356094@0x66260c69d03837016d88c9877e61e08ef74c59f2",
+        "tokenAttributes": "{\"logo_url\":\"https://cdn.kleros.link/ipfs/QmZF9JKGaGfT7LsARQaFdUUATDha4Ecx9PziFu2M8ifFmR/Bce2S3tXG2WL6pLnJAyHJyQ9B1MenRPiFnSVsNBgGXyWiNKTgcnTFcFjCcB9ujE5tJG7CjurLSL6XHoPQfu3Re4tqJ\",\"token_symbol\":\"USDT\",\"token_name\":\"Tether\",\"decimals\":6}",
+        "tooltipDescription": "The contract of Tether (USDT) stablecoin.",
+        "tooltipUrl": "https://tether.to",
+        "verifiedDomains": [
+         "app.mav.xyz",
+         "www.sushi.com",
+         "apeswap.finance",
+         "app.firebird.finance",
+         "app.uniswap.org",
+         "swap.defillama.com",
+         "swapr.eth.limo",
+         "stackly.eth.limo",
+         "traderjoexyz.com"
+        ]
+       },
+       "name": "USDT Stablecoin",
+       "ordinal": 10,
+       "slug": "usdt-stablecoin-1",
+       "tagType": "name"
+      },
+      {
+       "meta": {},
+       "name": "Token Contract",
+       "ordinal": 0,
+       "slug": "token-contract",
+       "tagType": "generic"
+      },
+      {
+       "meta": {},
+       "name": "Stablecoin",
+       "ordinal": 0,
+       "slug": "stablecoin",
+       "tagType": "generic"
+      },
+      {
+       "meta": {
+        "tooltipDescription": "Address blocked by a custodial stablecoin provider"
+       },
+       "name": "BLOCKED",
+       "ordinal": 0,
+       "slug": "blocked",
+       "tagType": "generic"
+      },
+      {
+       "meta": {
+        "tagIcon ": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "textColor": "#C163D4",
+        "tooltipAttribution": "https://www.openlabelsinitiative.org?utm_source=blockscout",
+        "tooltipAttributionIcon": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "tooltipDescription": "Provided by OLI"
+       },
+       "name": "USDT",
+       "ordinal": 0,
+       "slug": "usdt",
+       "tagType": "name"
+      },
+      {
+       "meta": {},
+       "name": "Tether",
+       "ordinal": 0,
+       "slug": "tether",
+       "tagType": "protocol"
+      },
+      {
+       "meta": {
+        "data": "ok"
+       },
+       "name": "Credible token",
+       "ordinal": 0,
+       "slug": "credible-token",
+       "tagType": "token_reputation"
+      }
+     ]
+    },
+    "name": "TetherToken",
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "method": "transfer",
+   "fee": {
+    "type": "actual",
+    "value": "38380129149752"
+   },
+   "gas_limit": "95243",
+   "gas_price": "657092728",
+   "fhe_operations_count": 0,
+   "base_fee_per_gas": "57092728",
+   "timestamp": "2026-11-11T09:49:59.000000Z",
+   "nonce": 16,
+   "historic_exchange_rate": null,
+   "transaction_types": [
+    "contract_call",
+    "token_transfer"
+   ],
+   "exchange_rate": "2053.73",
+   "block_number": 26390892,
+   "has_error_in_internal_transactions": false
+  },
+  {
+   "priority_fee": "173920800000000",
+   "is_pending_update": false,
+   "result": "success",
+   "hash": "0xf05b856fd82c8983aedde3f605bc4b9fbee8613fc88504759f2f871ceff5d5ab",
+   "max_fee_per_gas": "681900000",
+   "revert_reason": null,
+   "confirmation_duration": [
+    0,
+    12000.0
+   ],
+   "transaction_burnt_fee": "17035850199816",
+   "type": 2,
+   "token_transfers_overflow": null,
+   "confirmations": 186,
+   "position": 113,
+   "max_priority_fee_per_gas": "600000000",
+   "transaction_tag": null,
+   "created_contract": null,
+   "value": "0",
+   "from": {
+    "ens_domain_name": null,
+    "hash": "0x5DaFaAb9D78E78b621f6A8e1c3F8fD93640E1381",
+    "implementations": [],
+    "is_contract": false,
+    "is_scam": false,
+    "is_verified": false,
+    "metadata": null,
+    "name": null,
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "gas_used": "289868",
+   "status": "ok",
+   "to": {
+    "ens_domain_name": null,
+    "hash": "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2",
+    "implementations": [
+     {
+      "address_hash": "0x728a138A4823392C2EFA55e028d434F526fE03CF",
+      "name": "PoolInstance"
+     }
+    ],
+    "is_contract": true,
+    "is_scam": false,
+    "is_verified": true,
+    "metadata": {
+     "tags": [
+      {
+       "meta": {
+        "tooltipUrl": "https://aave.com/"
+       },
+       "name": "Aave: Pool V3",
+       "ordinal": 10,
+       "slug": "aave-pool-v3",
+       "tagType": "name"
+      },
+      {
+       "meta": {
+        "projectName": "Aave V3",
+        "tagIcon ": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "tagUrl": "https://scout-app.kleros.io/single-tags/0x9058d6ea300e1dd6b300ecdabb653dda43dabcca5810f92b1e344dec112f8f4e",
+        "textColor": "#C163D4",
+        "tooltipAttribution": "https://www.openlabelsinitiative.org?utm_source=blockscout",
+        "tooltipAttributionIcon": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "tooltipDescription": "Aave V3's official Pool Proxy contract",
+        "tooltipUrl": "https://aave.com/",
+        "verifiedDomains": [
+         "app.aave.com",
+         "aave.cp0x.com"
+        ]
+       },
+       "name": "Pool Proxy",
+       "ordinal": 10,
+       "slug": "pool-proxy-1",
+       "tagType": "name"
+      },
+      {
+       "meta": {},
+       "name": "DeFi",
+       "ordinal": 0,
+       "slug": "defi",
+       "tagType": "generic"
+      },
+      {
+       "meta": {
+        "appActionButtonText": "Aave",
+        "appID": "aave"
+       },
+       "name": "Aave",
+       "ordinal": 0,
+       "slug": "aave",
+       "tagType": "protocol"
+      }
+     ]
+    },
+    "name": "InitializableImmutableAdminUpgradeabilityProxy",
+    "private_tags": [],
+    "proxy_type": "eip1967",
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "method": "borrow",
+   "fee": {
+    "type": "actual",
+    "value": "190956650199816"
+   },
+   "gas_limit": "451878",
+   "gas_price": "658771062",
+   "fhe_operations_count": 0,
+   "base_fee_per_gas": "58771062",
+   "timestamp": "2026-11-11T09:46:59.000000Z",
+   "nonce": 15,
+   "historic_exchange_rate": null,
+   "transaction_types": [
+    "contract_call",
+    "token_transfer"
+   ],
+   "exchange_rate": "2053.73",
+   "block_number": 26390877,
+   "has_error_in_internal_transactions": false
+  },
+  {
+   "priority_fee": "119926200000000",
+   "is_pending_update": false,
+   "result": "success",
+   "hash": "0x10e952d78acce523bb589d0064e8e96707be890b6fe7ce22ec34f92b0d86fed3",
+   "max_fee_per_gas": "686600000",
+   "revert_reason": null,
+   "confirmation_duration": [
+    0,
+    12000.0
+   ],
+   "transaction_burnt_fee": "11784630792078",
+   "type": 2,
+   "token_transfers_overflow": null,
+   "confirmations": 209,
+   "position": 123,
+   "max_priority_fee_per_gas": "600000000",
+   "transaction_tag": null,
+   "created_contract": null,
+   "value": "8000000000000000000",
+   "from": {
+    "ens_domain_name": null,
+    "hash": "0x5DaFaAb9D78E78b621f6A8e1c3F8fD93640E1381",
+    "implementations": [],
+    "is_contract": false,
+    "is_scam": false,
+    "is_verified": false,
+    "metadata": null,
+    "name": null,
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "gas_used": "199877",
+   "status": "ok",
+   "to": {
+    "ens_domain_name": null,
+    "hash": "0xd01607c3C5eCABa394D8be377a08590149325722",
+    "implementations": [],
+    "is_contract": true,
+    "is_scam": false,
+    "is_verified": true,
+    "metadata": {
+     "tags": [
+      {
+       "meta": {
+        "tooltipUrl": "https://app.aave.com/"
+       },
+       "name": "Aave: ETH Staking Contract",
+       "ordinal": 10,
+       "slug": "aave-eth-staking-contract",
+       "tagType": "name"
+      },
+      {
+       "meta": {
+        "tagIcon ": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "textColor": "#C163D4",
+        "tooltipAttribution": "https://www.openlabelsinitiative.org?utm_source=blockscout",
+        "tooltipAttributionIcon": "https://blockscout-icons.s3.us-east-1.amazonaws.com/OLI_tag_logo.svg",
+        "tooltipDescription": "Provided by OLI"
+       },
+       "name": "WrappedTokenGatewayV3",
+       "ordinal": 0,
+       "slug": "wrappedtokengatewayv3",
+       "tagType": "name"
+      },
+      {
+       "meta": {
+        "appActionButtonText": "Aave",
+        "appID": "aave"
+       },
+       "name": "Aave",
+       "ordinal": 0,
+       "slug": "aave",
+       "tagType": "protocol"
+      }
+     ]
+    },
+    "name": "WrappedTokenGatewayV3",
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "method": "depositETH",
+   "fee": {
+    "type": "actual",
+    "value": "131710830792078"
+   },
+   "gas_limit": "316968",
+   "gas_price": "658959414",
+   "fhe_operations_count": 0,
+   "base_fee_per_gas": "58959414",
+   "timestamp": "2026-11-11T09:42:23.000000Z",
+   "nonce": 14,
+   "historic_exchange_rate": null,
+   "transaction_types": [
+    "coin_transfer",
+    "contract_call",
+    "token_transfer"
+   ],
+   "exchange_rate": "2053.73",
+   "block_number": 26390854,
+   "has_error_in_internal_transactions": false
+  },
+  {
+   "priority_fee": "113310687000",
+   "is_pending_update": false,
+   "result": "success",
+   "hash": "0x830e7f7e2f7d577977890e0aae1b544305fde7a4014de1cf3c654801af602dfa",
+   "max_fee_per_gas": "189079519",
+   "revert_reason": null,
+   "confirmation_duration": [
+    0,
+    12000.0
+   ],
+   "transaction_burnt_fee": "2440412814000",
+   "type": 2,
+   "token_transfers_overflow": null,
+   "confirmations": 56873,
+   "position": 375,
+   "max_priority_fee_per_gas": "5395747",
+   "transaction_tag": null,
+   "created_contract": null,
+   "value": "0",
+   "from": {
+    "ens_domain_name": null,
+    "hash": "0x96Cfd66a32772F253c5597DB1c04806D635C0B25",
+    "implementations": [],
+    "is_contract": false,
+    "is_scam": false,
+    "is_verified": false,
+    "metadata": null,
+    "name": null,
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "gas_used": "21000",
+   "status": "ok",
+   "to": {
+    "ens_domain_name": null,
+    "hash": "0x5DaFaAb9D78E78b621f6A8e1c3F8fD93640E1381",
+    "implementations": [],
+    "is_contract": false,
+    "is_scam": false,
+    "is_verified": false,
+    "metadata": null,
+    "name": null,
+    "private_tags": [],
+    "proxy_type": null,
+    "public_tags": [],
+    "reputation": "ok",
+    "watchlist_names": []
+   },
+   "method": null,
+   "fee": {
+    "type": "actual",
+    "value": "2553723501000"
+   },
+   "gas_limit": "21200",
+   "gas_price": "121605881",
+   "fhe_operations_count": 0,
+   "base_fee_per_gas": "116210134",
+   "timestamp": "2026-11-03T12:11:23.000000Z",
+   "nonce": 24,
+   "historic_exchange_rate": "2273.6272778684292",
+   "transaction_types": [],
+   "exchange_rate": "2053.73",
+   "block_number": 26334190,
+   "has_error_in_internal_transactions": false
+  }
+ ],
+ "next_page_params": null
+}
