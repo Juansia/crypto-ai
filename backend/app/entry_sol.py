@@ -119,6 +119,7 @@ def _cases_in_transaction(tx, signature, before):
                 "slot": tx["slot"], "target_events": [],
             }
         cases[owner]["target_events"].append({"action": action, "obligation": obligation, "reserve": reserve,
+                                             "instruction_amount_raw": str(int.from_bytes(data[8:16], "little")),
                                              "outer_instruction_index": outer, "inner_instruction_index": index})
     return list(cases.values())
 

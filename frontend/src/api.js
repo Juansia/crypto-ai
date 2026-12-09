@@ -32,7 +32,7 @@ function entryPath(symbol, suffix, cohort) {
   return `/api/entry/${encodeURIComponent(symbol)}${suffix}` + (cohort ? "?" + new URLSearchParams({ cohort }) : "");
 }
 export const entryCases = (symbol, cohort, signal) => getJson(entryPath(symbol, "/cases", cohort), { signal }).then(r => r.json());
-export const freezeCases = (symbol, id, signal, policy = "pilot_v1") => getJson(entryPath(symbol, "/cohorts/" + encodeURIComponent(id)) + "?" + new URLSearchParams({ policy_version: policy }), { method: "POST", signal }).then(r => r.json());
+export const freezeCases = (symbol, id, signal, policy = "pilot_v1", reconstruct = false) => getJson(entryPath(symbol, "/cohorts/" + encodeURIComponent(id)) + "?" + new URLSearchParams({ policy_version: policy, reconstruct }), { method: "POST", signal }).then(r => r.json());
 export const runEntry = async (symbol, cohort, signal, onEvent, policy = "pilot_v1", profile = "economy") =>
   readEvents(await getJson(entryPath(symbol, "", cohort) + (cohort ? "&" : "?") + new URLSearchParams({ policy_version: policy, profile }), { signal }), onEvent);
 

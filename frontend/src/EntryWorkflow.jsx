@@ -75,6 +75,39 @@ function Stage({ letter, title, max, points, current, children }) {
   </li>;
 }
 
+function Reconstruction({ item }) {
+  const audit = item.provenance;
+  const trace = audit?.trace;
+  const sol = item.network === "solana";
+  const label = audit?.state_status === "exact" ? "Verified replay" :
+    audit?.ordered_instructions ? "Order verified" : item.archival_prestate ? "Manual archive" :
+    item.pre_state_exact ? "Provider position" : audit ? "Incomplete" : "Awaiting replay";
+  return <details className="border-t border-rule pt-2 break-words">
+    <summary className="cursor-pointer">{short(item.account)} · {label} · {item.review_final ? "Reviewed" : "Review pending"}</summary>
+    <p className="break-all">{item.tx_hash}</p>
+    <p>{sol ? "Slot" : "Block"} {item.slot ?? item.block ?? "unknown"} · Transaction index {audit?.tx_index ?? "unknown"}</p>
+    {trace?.before && trace?.after && <>
+      <p>{trace.method ?? "Indexed replay"} · Receipt transfer matched</p>
+      {trace.stage_c_trace?.role && <p>Balance check · {trace.stage_c_trace.role} {short(trace.stage_c_trace.owner)}</p>}
+      <table className="w-full text-left text-xs tabular-nums"><thead><tr><th>Position</th><th>Before</th><th>After</th></tr></thead>
+        <tbody>{[["Collateral", "collateral_usd"], ["Debt", "debt_usd"], ["Health", "health_factor"]].map(([name, key]) =>
+          <tr key={key}><th>{name}</th>{["before", "after"].map(side => {
+            const v = trace[side][key];
+            return <td key={side}>{v == null ? "—" : key === "health_factor" ? v.toFixed(4) : usd(v)}</td>;
+          })}</tr>)}</tbody></table>
+      {trace.before_boundary && <p>Before trade · {trace.before_boundary.replaceAll("_", " ")}</p>}
+      <p>Block-end storage layout · {trace.block_end_layout?.status ?? "unavailable"}</p>
+    </>}
+    {audit?.ordered_instructions?.map((ix, i) => <p key={i}>Instruction {ix.outer_instruction_index}
+      {ix.inner_instruction_index != null && "." + ix.inner_instruction_index} · {ix.action}
+      {ix.instruction_amount_raw != null && " · raw argument " + ix.instruction_amount_raw}</p>)}
+    {audit?.ordered_instructions && <p>Whole transaction · Reserve vault change {audit.vault_net_lamports == null ? "unknown" : audit.vault_net_lamports + " lamports"}</p>}
+    {audit?.ordered_instructions && <p>Vault transfers · {audit.vault_transfers_match == null ? "Insufficient evidence" : audit.vault_transfers_match ? "Matched the balance change" : "Balance mismatch"}</p>}
+    {audit?.failure_reason && <p>{audit.failure_reason}</p>}
+    {!sol && /^0x[0-9a-f]{64}$/i.test(item.tx_hash) && <p>Optional Foundry check with ETH_RPC_URL set to the correct chain<br/><code className="break-all">cast run {item.tx_hash}</code></p>}
+  </details>;
+}
+
 export function CaseEvidence({ item }) {
   return <div className="mt-3 rounded-md border border-rule p-3 text-sm">
     <p className="font-semibold">{item.protocol} · {item.network} · {item.event_time}</p>
@@ -119,11 +152,18 @@ export default function EntryWorkflow({ symbol }) {
     active.current = controller;
     const { signal } = controller;
     setError("");
-    setStatus(action === "freeze" ? "Saving this cohort…" : "Loading evidence…");
+    const replay = action === "replay" || (action === "freeze" && proposed);
+    setStatus(replay ? "C · Checking transaction order and historical positions…" : action === "freeze" ? "Saving this cohort…" : "Loading evidence…");
     try {
-      if (action === "freeze") {
-        const saved = await freezeCases(symbol, selection.discovery_id, signal, policy);
-        if (!signal.aborted) remember(saved.cohort);
+      if (action === "freeze" || replay) {
+        const saved = await freezeCases(symbol, cohort || selection.discovery_id, signal, policy, replay);
+        const data = await entryCases(symbol, saved.cohort, signal);
+        if (!signal.aborted) {
+          remember(saved.cohort);
+          setResult(null);
+          setMarket(null);
+          setSelection(data);
+        }
       } else if (action === "cases") {
         setResult(null);
         setMarket(null);
@@ -200,11 +240,16 @@ export default function EntryWorkflow({ symbol }) {
           {result && result.usable_wallets !== 5 && <p>Stage B is incomplete. All five distinct accounts need usable readings.</p>}
         </>}
       </Stage>
-      <Stage letter="C" title="Historical review" max={proposed ? null : 20} points={result?.coverage_points} current={status.startsWith("C ·")}>
+      <Stage letter="C" title="Transaction reconstruction" max={proposed ? null : 20} points={result?.coverage_points} current={status.startsWith("C ·")}>
         <p className="font-semibold">{proposed ? "Five finalized exact reviews required" : "4 points per exact pre-transaction position with a final label"}</p>
-        {selection && <p>{cases.filter(c => c.pre_state_exact).length} exact positions · {cases.filter(c => c.review_final).length} final reviews</p>}
+        {selection && <p>{cases.filter(c => c.provenance?.state_status === "exact").length} verified replays · {cases.filter(c => c.review_final).length} final reviews</p>}
         {result && <p>{result.reviewed_cases} / 5 cases meet both requirements.</p>}
-        {!cohort && selection?.discovery_id && <button className={button} disabled={!!status} onClick={() => run("freeze")}>Freeze five cases for review</button>}
+        {(cohort || selection?.discovery_id) && <>
+          <button className={button} disabled={!!status} onClick={() => run("replay")}>Reconstruct five transactions</button>
+          <p>Saves a review set. Earlier sets stay available by ID. Changed evidence needs fresh reviews.</p>
+        </>}
+        {!proposed && !cohort && selection?.discovery_id && <button className={button} disabled={!!status} onClick={() => run("freeze")}>Freeze without replay</button>}
+        {cases.map(item => <Reconstruction key={item.case_id} item={item} />)}
         {cohort && <>
           <p>Frozen cohort {cohort.slice(0, 8)}</p>
           <div className="flex flex-wrap gap-3">{["label-A", "label-B", "adjudicate"].map((page, index) =>

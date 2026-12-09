@@ -210,7 +210,7 @@ async def entry_cases(symbol: str, cohort: str | None = None):
 
 
 @app.post("/api/entry/{symbol}/cohorts/{discovery_id}")
-async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str = "pilot_v1"):
+async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str = "pilot_v1", reconstruct: bool = False):
     if policy_version not in entry.POLICIES:
         raise HTTPException(422, "Unknown entry policy")
     symbol = _entry_symbol(symbol)
@@ -223,7 +223,7 @@ async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str
         rows = entry.saved_inputs(symbol, discovery_id)[2]["cases"]
     else:
         rows = json.loads(cases)
-    if policy_version == "proposed_v1":
+    if reconstruct or policy_version == "proposed_v1":
         from experiments.stage_c_replay import reconstruct_cases, DEFAULT_POOL_SOURCE
         from . import entry_hype
         url = entry_hype._url() if symbol == "HYPE" else (config.AAVE_PRESTATE_RPC_URL or DEFAULT_POOL_SOURCE)

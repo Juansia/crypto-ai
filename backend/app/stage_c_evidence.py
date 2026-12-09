@@ -76,7 +76,7 @@ def packet(case):
     audit = case.get("provenance") or provenance(case)
     fields = ("action", "kind", "platform", "token", "asset_contract", "raw", "amount", "account",
               "obligation", "reserve", "tx_hash", "tx", "t", "log", "block", "event_time",
-              "outer_instruction_index", "inner_instruction_index")
+              "outer_instruction_index", "inner_instruction_index", "instruction_amount_raw")
     def events(rows):
         if rows is None:
             return None
@@ -85,7 +85,8 @@ def packet(case):
     history = events(case.get("history", case.get("prior_events", nested.get("history"))))
     citations = []
     if audit["state_status"] == "exact" and audit["pre_tx_debt"] and audit["pre_tx_health_or_ltv"] is not None:
-        if audit["pre_tx_health_or_ltv"] < 1:
+        boundary = (audit.get("trace") or {}).get("before_boundary")
+        if (boundary == "below_threshold" if boundary else audit["pre_tx_health_or_ltv"] < 1):
             citations.append("pre_tx_health_below_liquidation_boundary")
     for event in (audit.get("trace") or {}).get("liquidations", []):
         citations.append(f"liquidation_log_{event}")

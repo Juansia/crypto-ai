@@ -32,6 +32,26 @@ def result(client, symbol, cohort):
     return json.loads(blocks[-1].split("\ndata: ")[1])
 
 
+def test_explicit_reconstruction_preserves_original_cohort(tmp_path, monkeypatch):
+    from experiments import stage_c_replay
+    from app.stage_c_evidence import provenance
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path)
+    monkeypatch.setattr(main.app.state, "http", object(), raising=False)
+    monkeypatch.setattr(main.app.state, "redis", Cache(), raising=False)
+    original = entry.freeze("ETH", [row("ETH", i) for i in range(5)])
+    async def reconstruct(symbol, rows, url):
+        return [dict(c, provenance=provenance(c, reason="Archive missing")) for c in rows], [], None
+    monkeypatch.setattr(stage_c_replay, "reconstruct_cases", reconstruct)
+    client = TestClient(main.app)
+    response = client.post(f"/api/entry/ETH/cohorts/{original}", params={"reconstruct": True, "policy_version": "zones_v3"})
+    assert response.status_code == 200
+    saved = response.json()["cohort"]
+    assert saved != original
+    rows = client.get("/api/entry/ETH/cases", params={"cohort": saved}).json()["cases"]
+    assert all(c["provenance"]["failure_reason"] == "Archive missing" for c in rows)
+    assert all("provenance" not in c for c in entry.saved_inputs("ETH", original)[2]["cases"])
+
+
 @pytest.mark.parametrize("symbol", list(entry.ROUTES))
 def test_from_coin_selection_to_after_independent_review(symbol, tmp_path, monkeypatch):
     cases = [row(symbol, i) for i in range(5)]
