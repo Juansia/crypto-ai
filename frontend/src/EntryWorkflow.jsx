@@ -253,7 +253,7 @@ export default function EntryWorkflow({ symbol }) {
         {cohort && <>
           <p>Frozen cohort {cohort.slice(0, 8)}</p>
           <div className="flex flex-wrap gap-3">{["label-A", "label-B", "adjudicate"].map((page, index) =>
-            <a className="underline" key={page} href={"#" + page + scope}>{["Reviewer A", "Reviewer B", "Adjudication"][index]}</a>)}</div>
+            <a className="underline" key={page} href={"#" + page + scope}>{["Reviewer A", "Reviewer B", "Agreement and adjudication"][index]}</a>)}</div>
           <button className={button} disabled={!!status} onClick={() => {
             remember(null); setSelection(null); setMarket(null); setResult(null); setError("");
           }}>Use a fresh cohort</button>

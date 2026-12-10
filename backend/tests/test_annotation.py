@@ -42,6 +42,9 @@ def test_independent_submissions_and_explicit_adjudication(tmp_path, inputs):
     annotation.submit("B", round_id, *inputs, path=path)
     view = annotation.adjudicator_view(*inputs, path=path)
     assert view["agreements"] == 1
+    report = view["agreement"]
+    assert report["initial_exact_agreement_rate"] == 0.5
+    assert report["krippendorff_alpha_nominal"] == pytest.approx(0)
     assert [case["id"] for case in view["cases"]] == ["one"]
     assert view["cases"][0]["initial"]["A"] == {"label": "LEVERAGING", "evidence": "Reason A"}
     assert annotation.evaluation(*inputs, path=path)["status"] == "ADJUDICATION"
@@ -53,6 +56,7 @@ def test_independent_submissions_and_explicit_adjudication(tmp_path, inputs):
 
     decision = annotation.adjudicate(round_id, "one", "INSUFFICIENT", "Unclear funding", "Reviewer C", *inputs, path=path)
     assert decision["reason"] == "Unclear funding" and decision["adjudicator"] == "Reviewer C"
+    assert annotation.adjudicator_view(*inputs, path=path)["agreement"] == report
     assert annotation.adjudicate(round_id, "one", "INSUFFICIENT", "Unclear funding", "Reviewer C", *inputs, path=path) == decision
     with pytest.raises(annotation.RoundConflict, match="already recorded"):
         annotation.adjudicate(round_id, "one", "SAVINGS", "Different reason", "Reviewer C", *inputs, path=path)

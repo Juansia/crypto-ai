@@ -2,6 +2,37 @@ import { useEffect, useState } from "react";
 import AnnotationEvidence, { labelName } from "./AnnotationEvidence.jsx";
 import { fetchAdjudication, reviewHome, saveAdjudication } from "./api.js";
 
+function Agreement({ round }) {
+  const report = round.agreement;
+  if (!report) return <p>Reviewers agreed on {round.agreements} cases.</p>;
+  const matrix = report.confusion_matrix;
+  const labels = Object.keys(matrix).filter(a => Object.keys(matrix).some(b => matrix[a][b] || matrix[b][a]));
+  const format = value => typeof value === "number" ? value.toFixed(3) : "Undefined";
+  const rate = report.paired_label_count ? (100 * report.initial_exact_agreement_rate).toFixed(1) + "%" : "—";
+  const file = JSON.stringify({ round_id: round.round_id, basis: "initial submissions", ...report }, null, 2);
+  return <section className="mt-5 rounded-lg border border-rule bg-surface p-4">
+    <h2 className="font-bold">Independent reviewer agreement</h2>
+    <p className="mt-1 text-sm">Both submissions are locked. These figures use the original labels before adjudication.</p>
+    <dl className="my-4 grid gap-4 sm:grid-cols-3 tabular-nums">
+      {[["Exact agreement", rate], ["Cohen’s κ", format(report.cohens_kappa)],
+        ["Krippendorff’s α (nominal)", format(report.krippendorff_alpha_nominal)]].map(([title, value]) =>
+        <div key={title}><dt className="text-sm text-ink-2">{title}</dt><dd className="text-2xl font-bold">{value}</dd></div>)}
+    </dl>
+    <p>{report.matched} of {report.paired_label_count} cases matched · {report.disagreements} initial disagreements</p>
+    {report.undefined_reason && <p className="text-sm">Chance-adjusted scores are undefined. {report.undefined_reason}.</p>}
+    {report.paired_label_count === 5 && <p className="text-sm text-ink-2">Each case changes exact agreement by 20 percentage points in this five-case round.</p>}
+    <details className="my-3"><summary className="cursor-pointer">Compare labels</summary>
+      <div className="overflow-x-auto"><table className="w-full text-sm"><caption>Reviewer A across rows and reviewer B across columns</caption>
+        <thead><tr><th scope="col">A / B</th>{labels.map(b => <th scope="col" className="p-2" key={b}>{labelName(b)}</th>)}</tr></thead>
+        <tbody>{labels.map(a => <tr key={a}><th scope="row" className="p-2 text-left">{labelName(a)}</th>
+          {labels.map(b => <td key={b} className={"text-center " + (a === b ? "font-bold bg-black/5" : "")}>{matrix[a][b]}</td>)}</tr>)}</tbody>
+      </table></div>
+    </details>
+    <a className="underline text-sm" download={`agreement-${round.round_id}.json`}
+       href={"data:application/json;charset=utf-8," + encodeURIComponent(file)}>Download agreement report</a>
+  </section>;
+}
+
 export default function AdjudicationPage() {
   const [round, setRound] = useState(null);
   const [index, setIndex] = useState(0);
@@ -42,7 +73,7 @@ export default function AdjudicationPage() {
       <p className="text-sm text-ink-2"><a href={reviewHome()} className="underline underline-offset-2">Back to Crypto AI</a></p>
       <h1 className="mt-2 text-3xl font-bold tracking-tight">Intent-label adjudication</h1>
       {!!round && (
-        <p className="mt-2 text-ink-2">Round {round.round_id}. Both submissions are frozen. The reviewers agreed on {round.agreements} cases.</p>
+        <Agreement round={round} />
       )}
       {error && <p role="alert" className="mt-4 border-l-2 border-critical pl-3 text-sm">{error}</p>}
       {!round && !error && <p className="mt-6 text-ink-2">Loading disagreements</p>}

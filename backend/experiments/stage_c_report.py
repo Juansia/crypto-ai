@@ -11,20 +11,7 @@ from experiments.stage_c_policy_replay import load
 
 
 def agreement(pairs):
-    labels = sorted(STAGE_C_CODEBOOK)
-    matrix = {a: {b: 0 for b in labels} for a in labels}
-    a_counts, b_counts = Counter(), Counter()
-    for a, b in pairs:
-        matrix[a][b] += 1
-        a_counts[a] += 1
-        b_counts[b] += 1
-    n = len(pairs)
-    hits = sum(matrix[a][a] for a in labels)
-    expected = sum(a_counts[a] * b_counts[a] for a in labels)
-    reason = "No paired initial labels" if n == 0 else "Expected agreement is 1" if expected == n*n else None
-    return {"paired_label_count": n, "initial_exact_agreement_rate": hits / n if n else "undefined",
-            "confusion_matrix": matrix, "cohens_kappa": "undefined" if reason else (hits*n - expected)/(n*n - expected),
-            "undefined_reason": reason}
+    return annotation.agreement(pairs, STAGE_C_CODEBOOK)
 
 
 def collect(pilot, folder):

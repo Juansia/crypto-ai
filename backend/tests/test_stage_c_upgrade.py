@@ -62,6 +62,39 @@ def test_kappa():
     r = agreement([("SAVINGS","SAVINGS"),("REFINANCING","SAVINGS"),("REFINANCING","REFINANCING")])
     assert r["cohens_kappa"] == pytest.approx(.4)
     assert r["confusion_matrix"]["REFINANCING"]["SAVINGS"] == 1
+    assert r["krippendorff_alpha_nominal"] == pytest.approx(4/9)
+    assert agreement([])["krippendorff_alpha_nominal"] == "undefined"
+    assert agreement([("SAVINGS","SAVINGS")])["krippendorff_alpha_nominal"] == "undefined"
+
+
+def test_argilla_import(tmp_path, monkeypatch):
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
+    _, cases, _ = sample()
+    cohort = entry.freeze("ETH", cases)
+    review.export("ETH", cohort, tmp_path, STAMP)
+    records = review.load(tmp_path/"argilla.json")["records"]
+    for record in records:
+        record["responses"] = [
+            dict(question_name="intent", value="SAVINGS", user_id="alice", status="submitted"),
+            dict(question_name="intent", value="REFINANCING", user_id="bob", status="draft")]
+    path = tmp_path/"answers.json"
+    path.write_text(json.dumps({"argilla_records": records}))
+    review.import_file(tmp_path, "A", path, "alice")
+    with pytest.raises(ValueError, match="different reviewer"):
+        review.import_file(tmp_path, "B", path, "alice")
+    with pytest.raises(ValueError, match="submitted intent"):
+        review.import_file(tmp_path, "B", path, "bob")
+    for record in records:
+        record["responses"][1]["status"] = "submitted"
+    path.write_text(json.dumps({"argilla_records": records}))
+    review.import_file(tmp_path, "B", path, "bob")
+    review.publish_status(tmp_path, tmp_path/"results")
+    report = review.load(tmp_path/"results"/"agreement.json")
+    assert report["disagreements"] == 5
+    assert report["krippendorff_alpha_nominal"] == pytest.approx(-0.8)
+    records[0]["fields"]["evidence"] = "{}"
+    with pytest.raises(ValueError, match="Edited Argilla"):
+        review.argilla_reviews(records, "alice")
 
 
 def test_external_review(tmp_path, monkeypatch):

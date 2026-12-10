@@ -10,6 +10,7 @@ python-dotenv
 instructor>=1.7,<2
 hyperliquid-python-sdk>=0.15,<1
 pandas
+krippendorff==0.8.2
 
 # tests
 pytest

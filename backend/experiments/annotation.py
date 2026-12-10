@@ -6,6 +6,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+from collections import Counter
+
+import krippendorff
 
 
 DB_PATH = Path(__file__).parent / "results" / "annotation_rounds.sqlite3"
@@ -205,6 +208,31 @@ def submit(reviewer, round_id, cases, classes, source=None, *, path=None):
         return state["submitted"][reviewer]
 
 
+def agreement(pairs, classes):
+    """Nominal agreement on paired, locked first-pass ratings."""
+    labels = sorted(classes)
+    matrix = {a: {b: 0 for b in labels} for a in labels}
+    left, right = Counter(), Counter()
+    for a, b in pairs:
+        matrix[a][b] += 1
+        left[a] += 1
+        right[b] += 1
+    n = len(pairs)
+    hits = sum(matrix[a][a] for a in labels)
+    expected = sum(left[a] * right[a] for a in labels)
+    reason = "No paired initial labels" if not n else "Expected agreement is 1" if expected == n*n else None
+    alpha = kappa = "undefined"
+    if reason is None:
+        kappa = (hits*n - expected) / (n*n - expected)
+        codes = {label: i for i, label in enumerate(sorted(left.keys() | right.keys()))}
+        ratings = [[codes[pair[i]] for pair in pairs] for i in (0, 1)]
+        alpha = float(krippendorff.alpha(reliability_data=ratings, level_of_measurement="nominal"))
+    return {"paired_label_count": n, "matched": hits, "disagreements": n-hits,
+            "initial_exact_agreement_rate": hits/n if n else "undefined",
+            "confusion_matrix": matrix, "cohens_kappa": kappa,
+            "krippendorff_alpha_nominal": alpha, "undefined_reason": reason}
+
+
 def adjudicator_view(cases, classes, source=None, *, path=None):
     with _database(path) as db:
         state = _active(db)
@@ -212,7 +240,10 @@ def adjudicator_view(cases, classes, source=None, *, path=None):
     if len(state["submitted"]) != len(REVIEWERS):
         raise RoundConflict("Adjudication opens after both reviews have been submitted.")
     disagreements = set(_disagreements(state))
+    pairs = [(state["labels"]["A"][c["id"]]["label"], state["labels"]["B"][c["id"]]["label"])
+             for c in state["cases"]]
     return {"round_id": state["id"], "classes": state["classes"], "codebook": state["codebook"],
+            "agreement": agreement(pairs, state["classes"]),
             "agreements": len(state["cases"]) - len(disagreements),
             "cases": [{**case, "initial": {reviewer: state["labels"][reviewer][case["id"]] for reviewer in REVIEWERS},
                        "decision": state["adjudications"].get(case["id"])}

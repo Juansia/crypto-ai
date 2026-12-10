@@ -7,6 +7,22 @@
 
 Reconstruction is available under every policy. Changed evidence creates a separate review set. Identical evidence can reopen an existing set. Scoring rules are unchanged. A successful replay alone earns no review points. Legacy policies still accept researcher-supplied positions under their original rules. The proposed risk gate requires exact replay evidence and final risk reviews for all five cases.
 
+## Independent reviewer agreement
+
+Have two people review the same frozen cases separately. After both submit, open **Agreement and adjudication**. Download the JSON report to retain the round ID, number of paired cases, original matches, disagreements, label matrix, Cohen’s kappa and nominal Krippendorff’s alpha. Adjudication changes final labels only. The local reviewer links identify roles by convention. Use separate Argilla accounts and restricted workspaces for account-level separation.
+
+Each case contributes equally. In a five-case round, one changed match moves raw agreement by 20 percentage points. Kappa uses each reviewer’s label frequencies. Alpha uses pooled label frequencies with a finite-sample correction via [fast-krippendorff](https://github.com/pln-fing-udelar/fast-krippendorff). When both reviewers use a single identical category throughout, raw agreement is 100% and both chance-adjusted coefficients are undefined. Agreement measures consistency and adds no trading points.
+
+### Optional Argilla 2.8 workflow
+
+Run commands from the backend directory. Replace the example symbol, cohort ID, timestamp, workspace names and reviewer IDs. Use the project Python environment for stage_c_review. Use a separate Python environment with `pip install argilla==2.8.0` for argilla_review and configure ARGILLA_API_URL and ARGILLA_API_KEY for your server.
+
+1. Export a reconstructed risk-codebook cohort with `python -m experiments.stage_c_review export ETH COHORT_ID 2026-12-10T00:00:00Z review`.
+2. Give each reviewer access to their own workspace. The create command uploads the frozen evidence to your configured server. Run `python -m experiments.argilla_review create workspace-a review-a review/argilla.json` and repeat with workspace-b and review-b.
+3. After submission, download each dataset with `python -m experiments.argilla_review download workspace-a review-a alice.json` and repeat for workspace-b, review-b and bob.json.
+4. Import with `python -m experiments.stage_c_review import review A alice.json status-a --argilla-user ALICE_USER_ID` and `python -m experiments.stage_c_review import review B bob.json status-b --argilla-user BOB_USER_ID`. Use the accounts’ actual Argilla user IDs. The importer checks the frozen evidence, complete submissions and distinct identities.
+5. Open `status-b/agreement.json` or use the website to review disagreements. Keep the downloaded responses private to the review team.
+
 ## Ethereum and HyperEVM
 
 Stage C checks the chain, successful receipt, linked pool event and canonical transaction index. It requests positions immediately before and after execution with eth_callMany, with indexed debug_traceCall as a fallback. A reserve balance change must match a nonzero receipt transfer delta for a participant or direct counterparty. The witness verifies the transaction boundary. It may be a different address from the borrower. The health boundary uses the full integer value even when the displayed number rounds to 1.0000.

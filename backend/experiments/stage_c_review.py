@@ -40,6 +40,12 @@ def export(symbol, cohort, folder, timestamp):
         tasks.append({"data": {"case_id": p["id"], "packet_hash": h, "cohort": cohort,
                                "evidence": json.dumps(p, ensure_ascii=False, sort_keys=True, indent=2)}})
     write(folder / "tasks.json", tasks)
+    write(folder / "argilla.json", {
+        "guidelines": "\n\n".join(f"{key} — {source['codebook'][key]}" for key in classes)
+                      + "\n\nFor distress, enter one exact ID from distress_citations.",
+        "labels": list(classes),
+        "records": [{"id": task["data"]["packet_hash"], "fields": task["data"]} for task in tasks],
+    })
     view = ET.Element("View")
     ET.SubElement(view, "Text", name="packet", value="$evidence")
     choices = ET.SubElement(view, "Choices", name="intent", toName="packet", choice="single", required="true")
@@ -53,10 +59,37 @@ def export(symbol, cohort, folder, timestamp):
                                       "cohort": cohort, "observed_at": entry.timestamp(timestamp).isoformat(), "packets": hashes})
 
 
-def import_file(folder, role, path):
+def argilla_reviews(records, identity):
+    if not identity or identity in ("None", "null"):
+        raise ValueError("Supply an Argilla reviewer ID")
+    rows = []
+    for record in records:
+        fields = record["fields"]
+        packet = json.loads(fields["evidence"])
+        if digest(packet) != fields["packet_hash"] or packet["id"] != fields["case_id"]:
+            raise ValueError("Edited Argilla evidence")
+        answers = {}
+        for response in record["responses"]:
+            if str(response["user_id"]) != identity or response["status"] != "submitted":
+                continue
+            name = response["question_name"]
+            if name in answers or not isinstance(response["value"], str):
+                raise ValueError("Duplicate or invalid Argilla response")
+            answers[name] = response["value"]
+        if not answers.get("intent"):
+            raise ValueError("Every case needs a submitted intent from this reviewer")
+        rows.append({**fields, "label": answers["intent"], "evidence": answers.get("reason", ""),
+                     "evidence_citation": answers.get("evidence_citation", "")})
+    return rows
+
+
+def import_file(folder, role, path, argilla_user=None):
     manifest, state, db = inputs(folder)
     raw = load(path)
-    if isinstance(raw, list):
+    if argilla_user is not None:
+        identity = argilla_user.strip()
+        rows = argilla_reviews(raw["argilla_records"], identity)
+    elif isinstance(raw, list):
         rows, people = [], set()
         for task in raw:
             annotations = [a for a in task["annotations"] if not a.get("was_cancelled")]
@@ -124,6 +157,10 @@ def publish_status(folder, out):
     head = {k: manifest[k] for k in ("cohort", "schema_version", "codebook_version", "observed_at")}
     write(out / "adjudication_queue.json", {**head, "status": ev["status"], "cases": queue})
     write(out / "finalized_cases.json", {**head, "submitted": ev["submitted"], "cases": final})
+    if ev["initial_labels"]:
+        _, state, db = inputs(folder)
+        report = annotation.adjudicator_view(*state, path=db)["agreement"]
+        write(out / "agreement.json", {**head, "basis": "initial submissions", **report})
 
 
 def main(argv=None):
@@ -138,6 +175,7 @@ def main(argv=None):
         p.add_argument("folder", type=Path)
         if name == "import":
             p.add_argument("role", choices=["A", "B"])
+            p.add_argument("--argilla-user", help="Argilla user ID whose submitted responses to import")
         if name != "status":
             p.add_argument("file", type=Path)
         p.add_argument("out", type=Path)
@@ -145,7 +183,7 @@ def main(argv=None):
     if a.action == "export":
         return export(a.symbol, a.cohort, a.folder, a.observed_at)
     if a.action == "import":
-        import_file(a.folder, a.role, a.file)
+        import_file(a.folder, a.role, a.file, a.argilla_user)
     elif a.action == "adjudicate":
         doc = load(a.file)
         manifest, state, db = inputs(a.folder)
