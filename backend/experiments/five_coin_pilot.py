@@ -12,6 +12,7 @@ import shutil
 import redis.asyncio as redis
 
 from app import config, entry, facts, llm, net, pipeline
+from experiments import cryo_discovery
 
 
 COINS = ("ETH", "SOL", "HYPE", "AAVE", "UNI")
@@ -28,7 +29,7 @@ def save(path, data):
     tmp.replace(path)
 
 
-async def collect(root, symbol, client, cache, cutoff):
+async def collect(root, symbol, client, cache, cutoff, cryo_window=None):
     folder = root / "observations" / symbol
     async def snapshot():
         return await facts.build(client, cache, symbol)
@@ -48,6 +49,13 @@ async def collect(root, symbol, client, cache, cutoff):
 
     _, selected = await asyncio.gather(capture("snapshot", snapshot, 100),
                                        capture("lending", lending, 100))
+    if cryo_window:
+        if selected is None:
+            save(folder / "cryo_discovery.json", {"status": "unavailable", "reason": "Lending discovery failed"})
+        else:
+            csv_path, first, last = cryo_window
+            report = await asyncio.to_thread(cryo_discovery.audit, symbol, csv_path, first, last, selected["cases"])
+            save(folder / "cryo_discovery.json", report)
     if selected and selected["cases"]:
         await capture("wallets", lambda: entry.wallet_reads(client, cache, symbol, selected["cases"]), 105)
     print(symbol, "collection recorded", flush=True)
@@ -79,7 +87,7 @@ async def generate(root, symbol, profile, client):
     return record
 
 
-async def run(root, frozen=None):
+async def run(root, frozen=None, cryo_windows=None):
     original = None
     if frozen:
         original = json.loads((frozen / "protocol.json").read_text(encoding="utf-8"))
@@ -104,12 +112,12 @@ async def run(root, frozen=None):
                 for symbol in COINS:
                     folder = root / "observations" / symbol
                     folder.mkdir(parents=True)
-                    for name in ("snapshot.json", "lending.json", "wallets.json"):
+                    for name in ("snapshot.json", "lending.json", "wallets.json", "cryo_discovery.json"):
                         src = frozen / "observations" / symbol / name
                         if src.exists():
                             shutil.copyfile(src, folder / name)
             else:
-                await asyncio.gather(*(collect(root, s, client, cache, cutoff) for s in COINS))
+                await asyncio.gather(*(collect(root, s, client, cache, cutoff, (cryo_windows or {}).get(s)) for s in COINS))
             blocked = None
             for symbol, profile in plan:
                 folder = root / "observations" / symbol
@@ -130,5 +138,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="A new directory for this run")
     parser.add_argument("--frozen-from", type=Path, help="Generate notes on a previous batch's identical inputs")
+    parser.add_argument("--cryo-window", nargs=4, action="append", metavar=("SYMBOL", "CSV", "FIRST", "LAST"),
+                        help="Audit an inclusive EVM block window before wallet reads; repeat per reserve")
     args = parser.parse_args()
-    asyncio.run(run(args.output, args.frozen_from))
+    windows = {}
+    for symbol, path, first, last in args.cryo_window or []:
+        symbol = symbol.upper()
+        if args.frozen_from or symbol not in COINS or symbol == "SOL" or symbol in windows:
+            parser.error("Specify each EVM reserve once on a new collection")
+        windows[symbol] = (Path(path), int(first), int(last))
+    asyncio.run(run(args.output, args.frozen_from, windows))

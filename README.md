@@ -36,6 +36,31 @@ This source snapshot excludes private labels, historical runs, local model weigh
 
 
 
+![Paper entry, claim verification and independent evaluation](figures/thesis-system-architecture.svg)
+
+Paper entry now reads the selected lending cohort before the debate. Stage A receives counts of linked cases, usable and high-risk wallets, exact historical positions, documented distress and rule-derived leverage flags. Unknown counts stay null. The saved snapshot retains the case IDs, transactions, available read times and block references underlying those counts. Independent intent labels remain reserved for historical review. Full risk reviewers and the manager must cite a checked lending field when a cohort exists. The claim verifier binds explicitly worded counts to the corresponding field even if an unrelated market value happens to match. These checks cover the supported wording and leave interpretation for independent review.
+
+#### Paired evaluation of the paper verdict
+
+The supplementary experiment compares four verdicts for each frozen coin and cutoff. A deterministic baseline rejects an invalid daily bracket or an observed high-risk wallet, reduces exposure with incomplete wallet coverage or a missing daily SMA20, and otherwise approves only above SMA20. A single model assesses the combined facts in one role. Two full debates use the same market observation and model, one with lending evidence and one without. All arms use the same three verdicts and invalid-plan gate. The evaluand is agreement with analysts on a seven-day paper decision. Realized returns are evaluated separately by `experiments.debate_outcomes`.
+
+Run from `backend`. Supply a fresh output directory for each preparation or prediction run. Repeat `--pilot` to include multiple dates, or pass saved fused Stage A artifacts with `--snapshot PATH`. For an archived pilot the joint cutoff is the latest completed input capture. The snapshot retains its original market timestamp.
+
+```powershell
+python -m experiments.debate_risk_eval prepare study --pilot experiments/results/five_coin_pilot_01
+python -m experiments.debate_risk_eval predict study study/rules --rules-only
+python -m experiments.debate_risk_eval predict study study/all-arms
+python -m experiments.debate_risk_eval submit study A reviewer-a.json
+python -m experiments.debate_risk_eval submit study B reviewer-b.json
+python -m experiments.debate_risk_eval report study study/all-arms
+```
+
+The all-arms prediction uses the configured provider for 21 logical calls per observation before retries. Give each analyst only `review.json` and a copy of `submission-template.json`. Each records a distinct reviewer identity, a verdict and an evidence-based reason for every case. Resolve disagreements with `adjudicate study CASE_ID LABEL "reason" "adjudicator"`. The report exposes completion by arm and computes accuracy differences over cases with all four predictions and a finalized reference. Successful model arms also export checked manager passages to `claim-review/` and matching blank forms to `claim-forms/` for the existing `experiments.stage_a_claims import` workflow.
+
+The November pilot supplies five coin observations from one collection window. Its rules-only replay gives two rejections and three reductions. There are no independent paper-verdict labels for this pilot yet. For context, replaying the earlier ETH debate archive gives 21 notes; each model group covers only two entry dates, and all 15 filled simulated entries lost money under the recorded five-basis-point fee per side. Those older notes used market evidence alone.
+
+The intent study also scores a deterministic transaction-rule baseline alongside the fitted M1–M4 and shuffled-history models on the same held-out cases. On the provisional single-AI reference, 40 test cases from 33 accounts yielded macro-F1 of 0.516 for rules and 0.937 for M3 (regularized logistic regression with unordered history features). This comparison uses the archived label-sheet evidence. Independent adjudicated intent evaluation retains its exact-state eligibility requirements.
+
 #### Hallucination checks in evidence version 2
 
 Full risk review adds local financial checks inspired by [FinVerify](https://github.com/FinVerify/Finverify) to the existing Instructor validation step. The code checks explicit daily and four-hour entry, stop, target, SMA20, ATR and RSI statements against cited fields. It checks direct entry versus SMA20 comparisons and selected 24-hour change expressions for direction, scale and units. Rejected claims cannot supply numbers to the same role’s narrative. Each role is checked before its output is reused. The original raw text stays in the local audit record.

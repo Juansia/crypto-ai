@@ -95,7 +95,7 @@ def _event(name: str, data) -> str:
     return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
 
-async def _analysis_events(symbol: str, question: str, mode: str, profile: str, *, interactive=False):
+async def _analysis_events(symbol: str, question: str, mode: str, profile: str, *, interactive=False, chain=None):
     """Server-sent events: facts, specialists, a debate event per round in debate mode, synthesis (or error)."""
     state = app.state
     model_path = config.LLMLINGUA2_MODEL_PATH if profile in ("compact", "combined") else ""
@@ -106,7 +106,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
     eth_paper = symbol == "ETH" and mode == "paper"
     if eth_paper:
         key += ":eth-prediction-v1"
-    cached = None if config.KALSHI_RESEARCH_EXPORT else await state.redis.get(key)
+    cached = None if chain is not None or config.KALSHI_RESEARCH_EXPORT else await state.redis.get(key)
     if cached:
         for name, data in json.loads(cached):
             yield name, data
@@ -141,8 +141,12 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
         if mode == "analogues":   # needs the table built by: python -m app.memory
             payload["analogues"] = await memory.retrieve(
                 state.db, symbol, payload["technical"]["1d"], datetime.fromisoformat(payload["as_of"]))
-        if eth_paper or mode == "analogues":
-            payload["stage_a"] = {**payload["stage_a"], **freeze_market_snapshot(payload)}
+        if chain is not None:
+            payload = {**payload, "lending": chain["counts"]}
+        if chain is not None or eth_paper or mode == "analogues":
+            payload["stage_a"] = {**payload.get("stage_a", {}), **freeze_market_snapshot(payload)}
+        if chain is not None:
+            payload["stage_a"]["lending_sources"] = chain
         events = [("facts", payload)]
         yield "facts", payload
         options = {} if mode == "single" else {"profile": profile, "compressor": state.compressor}
@@ -170,7 +174,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
         symbol, question, json.dumps(payload), json.dumps(stages["specialists"]), json.dumps(stages["synthesis"]),
         round((time.monotonic() - started) * 1000), mode, json.dumps(debate) if debate else None, config.LLM_MODEL,
     )
-    if not config.KALSHI_RESEARCH_EXPORT:
+    if chain is None and not config.KALSHI_RESEARCH_EXPORT:
         ttl = ANALYSIS_TTL
         if eth_paper:
             quote = prediction.get("quote", {})
@@ -249,11 +253,22 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         started = datetime.now(timezone.utc)
         market = {}
         question = f"Assess the daily paper long setup for {symbol}."
+        yield _event("progress", {"stage": "B", "message": "Finding lending cases and reading account risk."})
+        data = {"cases": []}
+        risks = []
+        try:
+            data = await asyncio.wait_for(entry.get_cases(app.state.http, app.state.redis, symbol,
+                                                         started, cohort), timeout=100)
+            risks = await entry.wallet_reads(app.state.http, app.state.redis, symbol, data["cases"])
+        except Exception as error:
+            data["error"] = str(error) or "Lending request timed out"
+        chain = entry.debate_inputs(data["cases"], risks, data.get("cohort"))
         yield _event("progress", {"stage": "A", "message": "Checking market facts and running the paper debate."})
         try:
-            async for name, item in _analysis_events(symbol, question, "paper", profile):
+            async for name, item in _analysis_events(symbol, question, "paper", profile, chain=chain):
                 if name == "facts":
                     market["as_of"] = item["as_of"]
+                    market["lending"] = chain
                     if "eth_prediction" in item:
                         market["eth_prediction"] = item["eth_prediction"]
                     market["headlines_status"] = item.get("headlines_status", "available")
@@ -274,15 +289,9 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         except Exception as error:
             market["error"] = str(error) or "Market analysis unavailable"
         yield _event("market", market)
-        yield _event("progress", {"stage": "B", "message": "Finding lending cases and reading account risk."})
-        data = {"cases": []}
-        risks = []
-        try:
-            data = await asyncio.wait_for(entry.get_cases(app.state.http, app.state.redis, symbol,
-                                                         started, cohort), timeout=100)
-            risks = await entry.wallet_reads(app.state.http, app.state.redis, symbol, data["cases"])
-        except Exception as error:
-            data["error"] = str(error) or "Lending request timed out"
+        decision_time = datetime.now(timezone.utc)
+        risks = [entry.current_read(r, int(entry.timestamp(r["chain_time"]).timestamp()), decision_time)
+                 if r.get("usable") and r.get("chain_time") else r for r in risks]
         yield _event("lending", {**data, "wallets": risks})
         yield _event("progress", {"stage": "C", "message": "Checking matching pre-transaction evidence and reviews."})
         try:

@@ -116,7 +116,7 @@ def checked(raw, evidence, manifest, *, financial=False):
                             valid = False
                     values = [fields[p] for p in paths if p in fields and type(fields[p]) in (int,float)] if valid else []
                     text, reasons = screen(c["claim_text"], fields, paths) if financial else (c["claim_text"], [])
-                    text, bad = check(text,values,evidence=evidence,require_cited_value=True)
+                    text, bad = check(text,values,evidence=evidence,require_cited_value=True,cited_paths=paths)
                     if financial:
                         valid = (valid and bool(paths) and bool(text.strip()) and not bad and not reasons
                                  and "[unverified]" not in text)
@@ -137,7 +137,7 @@ def checked(raw, evidence, manifest, *, financial=False):
         if isinstance(obj,str):
             screened, reasons = screen(obj, fields, cited) if financial and cited is not None else (obj, [])
             text,bad = check(screened,allowed if allowed is not None else fact_values(evidence),evidence=evidence,
-                             require_cited_value=allowed is not None)
+                             require_cited_value=allowed is not None,cited_paths=cited)
             if bad or reasons:
                 diff.append({"path":path,"raw":obj,"checked":text,"reason":" / ".join(reasons) or "Unsupported figure"})
             return text
