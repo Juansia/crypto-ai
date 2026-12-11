@@ -15,6 +15,14 @@ Each case contributes equally. In a five-case round, one changed match moves raw
 
 ### Optional Argilla 2.8 workflow
 
+From `backend`, prepare the archived pilot for independent review with:
+
+```powershell
+python -m experiments.stage_c_review prepare-review experiments/results/stage_c_v1 experiments/results/stage_c_review_ready
+```
+
+`review_index.json` lists the linked, exact, prepared and deferred counts for each cohort. Each prepared asset folder contains the frozen review manifest and an `argilla.json` file for both reviewers. Use that folder in the import step below. A cohort with any inexact case is deferred in full because submissions cover the entire frozen round. Its cases still contribute to the linked and exact counts.
+
 Run commands from the backend directory. Replace the example symbol, cohort ID, timestamp, workspace names and reviewer IDs. Use the project Python environment for stage_c_review. Use a separate Python environment with `pip install argilla==2.8.0` for argilla_review and configure ARGILLA_API_URL and ARGILLA_API_KEY for your server.
 
 1. Export a reconstructed risk-codebook cohort with `python -m experiments.stage_c_review export ETH COHORT_ID 2026-12-10T00:00:00Z review`.

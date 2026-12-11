@@ -59,6 +59,29 @@ def export(symbol, cohort, folder, timestamp):
                                       "cohort": cohort, "observed_at": entry.timestamp(timestamp).isoformat(), "packets": hashes})
 
 
+def prepare_review(pilot, out):
+    """Prepare complete exact cohorts without changing the archived pilot."""
+    manifests = sorted(pilot.glob("*/review/manifest.json"))
+    if not manifests:
+        raise ValueError("No archived cohort manifests found")
+    cohorts = []
+    for path in manifests:
+        manifest, (cases, _, _), _ = inputs(path.parent)
+        symbol = manifest["symbol"]
+        if symbol != path.parent.parent.name:
+            raise ValueError("Archive directory and manifest symbol differ")
+        exact = sum(case["entry_case"]["provenance"]["state_status"] == "exact" for case in cases)
+        # Imports require a submission for the entire frozen round.
+        prepared = len(cases) if exact == len(cases) else 0
+        if prepared:
+            export(symbol, manifest["cohort"], out / symbol, manifest["observed_at"])
+        cohorts.append({"symbol": symbol, "cohort": manifest["cohort"], "linked": len(cases),
+                        "exact": exact, "prepared": prepared, "deferred": len(cases) - prepared})
+    totals = {key: sum(row[key] for row in cohorts) for key in ("linked", "exact", "prepared", "deferred")}
+    write(out / "review_index.json", {"cohorts": cohorts, "totals": totals})
+    return totals
+
+
 def argilla_reviews(records, identity):
     if not identity or identity in ("None", "null"):
         raise ValueError("Supply an Argilla reviewer ID")
@@ -166,6 +189,9 @@ def publish_status(folder, out):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("prepare-review", help="Prepare exact cohorts from an archived pilot")
+    p.add_argument("pilot", type=Path)
+    p.add_argument("out", type=Path)
     p = sub.add_parser("export")
     for key in ("symbol", "cohort", "observed_at"):
         p.add_argument(key)
@@ -180,6 +206,9 @@ def main(argv=None):
             p.add_argument("file", type=Path)
         p.add_argument("out", type=Path)
     a = parser.parse_args(argv)
+    if a.action == "prepare-review":
+        print(json.dumps(prepare_review(a.pilot, a.out), sort_keys=True))
+        return
     if a.action == "export":
         return export(a.symbol, a.cohort, a.folder, a.observed_at)
     if a.action == "import":
