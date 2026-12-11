@@ -34,7 +34,11 @@ def test_gap_at_entry_ambiguity_and_exit_gap():
     data = archive()
     bar = data["candles"][1]
     bar.update(o=89, l=80, h=120)
-    assert outcomes.evaluate(data)["records"][0]["decision_result"]["exit"] == "gap_no_entry"
+    replay = outcomes.evaluate(data)
+    assert replay["records"][0]["decision_result"]["exit"] == "gap_no_entry"
+    group = replay["groups"][0]
+    assert group["accepted_plans"] == group["gap_no_entry"] == 1
+    assert group["cash_plans"] == group["filled_entries"] == 0
     bar.update(o=100)
     assert outcomes.evaluate(data)["records"][0]["decision_result"]["exit_price"] == 90
     bar.update(h=111, l=91)
@@ -45,7 +49,9 @@ def test_gap_at_entry_ambiguity_and_exit_gap():
 def test_partial_or_missing_windows_are_excluded_and_candles_must_match_asset():
     data = archive()
     data["collected_at"] = "2026-01-09T23:59:00Z"
-    assert outcomes.evaluate(data)["included"] == 0
+    replay = outcomes.evaluate(data)
+    assert replay["included"] == 0
+    assert replay["excluded_by_reason"] == {"missing or unfinished seven-day candle window":1}
     data["collected_at"] = "2026-01-15T00:00:00Z"
     data["candles"].pop(4)
     assert outcomes.evaluate(data)["included"] == 0
@@ -65,6 +71,10 @@ def test_equal_dates_and_common_snapshots_and_stored_plan():
     data["records"].append(clone)
     result = outcomes.evaluate(data, fee_bps=5)
     assert result["groups"][0]["entry_dates"] == result["groups"][0]["fact_timestamps"] == 1
+    assert result["candidates"] == result["included"] == result["groups"][0]["cash_plans"] == 2
+    assert result["groups"][0]["accepted_fraction"] == result["groups"][0]["filled_entries"] == 0
+    assert result["groups"][0]["cash_return_pct_equal_entry_dates"] == 0
+    assert result["groups"][0]["mean_delta_vs_cash_pp_equal_entry_dates"] == 0
     row = result["records"][0]
     assert row["plan_source"] == "stored paper plan"
     assert row["decision_result"]["return_pct"] == 0

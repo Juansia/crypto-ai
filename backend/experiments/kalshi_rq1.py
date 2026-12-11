@@ -28,6 +28,29 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, allow_nan=False, default=str).encode()).hexdigest()
 
 
+class CutoffMismatch(ValueError):
+    """Later rows changed the evidence that would reach the model."""
+
+
+def audited_block(export, symbol, as_of):
+    """Compare the normal evidence selector with a physically truncated export."""
+    cutoff = kalshi.instant(as_of)
+    before = dict(export)
+    excluded = {}
+    for key, ticker, fields in (("rows", kalshi.TICKERS[symbol], kalshi.FIELDS),
+                                ("hyperliquid_rows", symbol, ("settled_funding_rate",))):
+        relevant = [row for row in export.get(key, []) if row["ticker"] == ticker
+                    and row["field"] in fields]
+        before[key] = [row for row in relevant if kalshi.instant(row["available_at"]) < cutoff]
+        excluded[key] = len(relevant) - len(before[key])
+    evidence = kalshi.block(export, symbol, as_of)
+    rebuilt = kalshi.block(before, symbol, as_of)
+    if evidence != rebuilt:
+        raise CutoffMismatch(f"Cutoff replay mismatch for {symbol} at {as_of}")
+    return evidence, dict(symbol=symbol, cutoff=as_of, excluded_rows=excluded,
+                          full_block_sha256=digest(evidence), truncated_block_sha256=digest(rebuilt))
+
+
 async def scripted_chat(system, user, required):
     if "macro" in required:
         return {**{r: {"stance": "neutral", "analysis": "Mixed context."} for r in required[:-1]}, "headlines": []}
@@ -67,12 +90,16 @@ async def benchmark(root, frozen, export_path, *, smoke=False, seed=None):
             if snap["symbol"] != symbol:
                 raise ValueError("Frozen symbol mismatch")
             snap.pop("kalshi", None)
-            enriched = dict(snap, kalshi=kalshi.block(export, symbol, snap["as_of"]))
-            inputs[symbol] = (snap, enriched)
-            for item in inputs[symbol]:
-                save(root / "snapshots" / (digest(item) + ".json"), item)
+            kalshi.instant(snap["as_of"])
+            save(root / "snapshots" / (digest(snap) + ".json"), snap)
+            inputs[symbol, False] = snap
+            evidence, audit = audited_block(export, symbol, snap["as_of"])
+            save(root / "cutoff_audits" / (symbol + ".json"), audit)
+            enriched = dict(snap, kalshi=evidence)
+            save(root / "snapshots" / (digest(enriched) + ".json"), enriched)
+            inputs[symbol, True] = enriched
         except (OSError, ValueError, KeyError, TypeError) as error:
-            errors[symbol] = type(error).__name__
+            errors[symbol] = str(error) if isinstance(error, CutoffMismatch) else type(error).__name__
     key = {}
     async with (nullcontext() if smoke else net.client()) as client:
         for index, (symbol, profile, added) in enumerate(order, 1):
@@ -91,10 +118,10 @@ async def benchmark(root, frozen, export_path, *, smoke=False, seed=None):
                 return obj
 
             try:
-                if symbol in errors:
+                if (symbol, added) not in inputs:
                     raise ValueError("Frozen input: " + errors[symbol])
-                base, enriched = inputs[symbol]
-                snapshot = enriched if added else base
+                base = inputs[symbol, False]
+                snapshot = inputs[symbol, added]
                 record.update(snapshot_id=digest(snapshot), base_snapshot_id=digest(base), cutoff=base["as_of"])
                 with llm.track_usage(usage):
                     events = [e async for e in pipeline.run_debate(chat, snapshot, question,
@@ -114,7 +141,8 @@ async def benchmark(root, frozen, export_path, *, smoke=False, seed=None):
                 save(root / "review" / (code + ".json"), dict(question=question, evidence=pipeline.llm_view(snapshot),
                      units=units))
             except Exception as error:
-                record.update(status="failed", failure=errors.get(symbol, type(error).__name__))
+                failure = type(error).__name__ if (symbol, added) in inputs else errors[symbol]
+                record.update(status="failed", failure=failure)
                 status = re.search(r"refused the request \((\d+)\)", str(error))
                 if status:
                     record["http_status"] = int(status[1])

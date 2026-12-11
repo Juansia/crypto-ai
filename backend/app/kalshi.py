@@ -15,6 +15,8 @@ CITATION = re.compile(r"\[kalshi\.([^@\]\s]+)@([^\]\s]+)\]")
 
 
 def instant(value):
+    if not isinstance(value, str):
+        raise ValueError("Timestamp requires an ISO 8601 string")
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if dt.utcoffset() is None:
         raise ValueError("Timestamp requires an offset")
@@ -68,6 +70,12 @@ def field_at(rows, ticker, field, cutoff, *, interval=None, venue="Kalshi"):
         candidates.append(((recency, observed, available), row, window))
     if candidates:
         (recency, observed, available), row, window = max(candidates, key=lambda c: c[0])
+        for key, other, other_window in candidates:
+            if key == (recency, observed, available) and (
+                other_window != window or other["source"] != row["source"]
+                or str(other["value"]) != str(row["value"])
+            ):
+                raise ValueError(f"Conflicting observations for {ticker} {field}")
         fresh = cutoff - recency <= timedelta(minutes=minutes)
         result.update(**window, source=row["source"], observed_at=observed.isoformat(),
                       available_at=available.isoformat(), status="available" if fresh else "stale",

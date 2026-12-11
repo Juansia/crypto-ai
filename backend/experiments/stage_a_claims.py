@@ -24,8 +24,15 @@ def packet(raw,view,snapshot_id,manifest,when):
         links=[c for c in structured if text in atomic(c["claim_text"])]
         paths=list(dict.fromkeys(p for c in links for p in c["snapshot_field_paths"] if p in visible_fields))
         sources=[manifest.get(p,manifest.get(p+".title",{})).get("source","missing_link") for p in paths]
+        evidence_fields = []
+        for path in paths:
+            meta = manifest.get(path, manifest.get(path+".title", {}))
+            evidence_fields.append({"path":path, "value":visible_fields[path], **{
+                k:meta.get(k,"unknown") for k in ("instrument","source","unit","observation_interval","source_timestamp")
+            }})
         claims.append({"claim_id":digest([snapshot_id,i,text]),"text":text,"snapshot_id":snapshot_id,
                        "field_path":paths or ["missing_link"],"source":sources or ["missing_link"],
+                       "evidence_fields":evidence_fields,
                        "unit_or_window":[c["unit_or_window"] for c in links] or ["missing_link"],
                        "requires_multi_timestamp":bool(TREND.search(text)),"label":""})
     return {**stamp(when),"snapshot_id":snapshot_id,"note":note,"evidence":view,"claims":claims,

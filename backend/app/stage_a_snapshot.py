@@ -74,8 +74,9 @@ def freeze(snapshot, timings=None):
         if group == "perp":
             transformation = {"open_interest_usd":"openInterest * markPx","funding_1h_pct":"hourly funding * 100",
                               "funding_apr_pct":"hourly funding * 24 * 365 * 100"}.get(parts[-1],"dayNtlVlm")
-        if group == "kalshi" and len(parts)>2 and parts[0]=="fields":
-            row = snapshot["kalshi"]["fields"][parts[1]]
+        is_venue_field = parts[:1] == ["fields"] or parts[:2] == ["funding_comparison", "hyperliquid"]
+        if group == "kalshi" and len(parts)>2 and is_venue_field:
+            row = snapshot["kalshi"][parts[0]][parts[1]]
             observed = row.get("observed_at") or "unknown"
             instrument = row["ticker"]
             source = row["source"]

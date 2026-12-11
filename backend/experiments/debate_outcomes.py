@@ -8,7 +8,7 @@ import argparse
 import asyncio
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
@@ -158,11 +158,19 @@ def evaluate(data, fee_bps=5):
         def mean_return(arm):
             return mean(mean(r[arm]["return_pct"] for r in day) for day in entry_days.values())
         actual, baseline = mean_return("decision_result"), mean_return("always_approve")
+        exits = Counter(r["decision_result"]["exit"] for r in group)
+        accepted = len(group) - exits["cash"]
         summary.append({"model": model, "mode": mode, "debate_profile": profile, "context_format": context_format,
                         "notes": len(group),
+                        "accepted_plans": accepted, "accepted_fraction": accepted / len(group),
+                        "cash_plans": exits["cash"], "gap_no_entry": exits["gap_no_entry"],
+                        "filled_entries": accepted - exits["gap_no_entry"],
+                        "loss_making_plans": sum(r["decision_result"]["return_pct"] < 0 for r in group),
                         "fact_timestamps": len({r["snapshot"] for r in group}), "entry_dates": len(entry_days),
                         "decision_return_pct_equal_entry_dates": actual,
                         "approve_return_pct_equal_entry_dates": baseline,
+                        "cash_return_pct_equal_entry_dates": 0.0,
+                        "mean_delta_vs_cash_pp_equal_entry_dates": actual,
                         "mean_paired_delta_pp_equal_entry_dates": actual - baseline})
     return {"symbol": data["symbol"], "fee_bps_each_side": fee_bps, "horizon_days": PLAN_DAYS,
             "collected_at": data["collected_at"], "candle_source": data["candle_source"],
@@ -170,7 +178,9 @@ def evaluate(data, fee_bps=5):
                            "Skip opening gaps outside the bracket. Stop first on intraday ambiguity. "
                            "Exit at day-seven close on timeout. Excludes funding, spread and slippage. "
                            "Each note starts with fresh paper equity. Entry dates may have overlapping outcomes.",
-            "included": sum(map(len, groups.values())), "records": rows, "groups": summary}
+            "candidates": len(rows), "included": sum(map(len, groups.values())),
+            "excluded_by_reason": dict(Counter(r["excluded"] for r in rows if "excluded" in r)),
+            "records": rows, "groups": summary}
 
 
 def main():

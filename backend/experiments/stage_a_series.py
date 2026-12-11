@@ -152,13 +152,16 @@ async def run(root,windows,export_path,series,seed,*,smoke=False,temperature=.2)
                 snap.pop("eth_prediction",None)
                 snap["stage_a"]=freeze(snap)
                 observation["base"]=snap
-                enriched={**snap,"kalshi":kalshi.block(export,symbol,snap["as_of"])}
+                evidence,audit=legacy.audited_block(export,symbol,snap["as_of"])
+                enriched={**snap,"kalshi":evidence}
                 enriched["stage_a"]=freeze(enriched)
                 enriched["stage_a"]["kalshi_export_sha256"]=export["export_sha256"]
                 enriched["stage_a"]["permission_reference"]=export.get("permission",{}).get("reference")
                 observation["plus"]=enriched
+                observation["cutoff_audit"]=audit
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                observation["failure"]=f"Invalid frozen input for {symbol} {date}: {type(exc).__name__}"
+                observation["failure"]=(str(exc) if isinstance(exc,legacy.CutoffMismatch)
+                                        else f"Invalid frozen input for {symbol} {date}: {type(exc).__name__}")
         for replicate in range(3):
             batch=uuid4().hex
             batchdir=home/batch
@@ -184,6 +187,8 @@ async def run(root,windows,export_path,series,seed,*,smoke=False,temperature=.2)
                         "question":f"Assess the seven-day daily paper long setup for {symbol}.","status":"planned",
                         "kind":"offline_fixture" if smoke else "provider_research","review_id":code}
                 folder=batchdir/"runs"/code
+                if arm=="plus" and "cutoff_audit" in observation:
+                    record["cutoff_audit"]=observation["cutoff_audit"]
                 if snap is None:
                     record.update(status="failed",failure=observation["failure"],usage=telemetry({}),completed_stages=[])
                 write(folder/"run.json",record)
@@ -233,7 +238,7 @@ def summarize(batchdir):
     for r in runs:
         cell=counts[r["profile"]+"/"+r["arm"]]
         cell["planned"]+=1
-        cell["attempted"]+=r["status"]!="planned"
+        cell["attempted"]+=bool(r.get("started")) or r["status"] in ("successful","attempted")
         for status in ("failed","successful"):
             cell[status]+=r["status"]==status
         pairs[(r["symbol"],r["profile"])][r["arm"]]=r
@@ -248,7 +253,15 @@ def summarize(batchdir):
     profiles=[{"symbol":symbol,"arm":arm,**difference(batchdir,pairs[symbol,"combined"][arm],pairs[symbol,"economy"][arm])}
               for symbol in sorted({r["symbol"] for r in runs}) for arm in ("base","plus")]
     report={**stamp(runs[0]["utc_timestamp"]),"batch_id":runs[0]["batch_id"],"counts":counts,"pairs":diffs,
-            "economy_minus_combined":profiles,"verdict_transitions":transitions}
+            "economy_minus_combined":profiles,"verdict_transitions":transitions,
+            "pair_denominators":{}}
+    for profile in ("combined","economy"):
+        group = [d for d in diffs if d["profile"] == profile]
+        report["pair_denominators"][profile] = {
+            "planned":len(group), "verdict":sum(d["paired_verdict"] for d in group),
+            "provider_tokens":sum(d["input_tokens"] is not None for d in group),
+            "human_claim_support":sum(d["supported_rate_delta"] is not None for d in group),
+        }
     write(batchdir/"summary.json",report)
     return report
 

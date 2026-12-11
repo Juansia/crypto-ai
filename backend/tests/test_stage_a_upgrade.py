@@ -71,9 +71,17 @@ async def test_three_replicates_and_followups(tmp_path):
     batches=await series.run(tmp_path,[("2026-11-25",legacy.PILOT)],legacy.FIXTURE,"fixture",3,smoke=True)
     assert len(set(batches))==3
     batch=Path(batches[0])
+    for path in batch.glob("runs/*/run.json"):
+        record = series.read(path)
+        if record["arm"] == "plus":
+            assert record["cutoff_audit"]["cutoff"] == record["cutoff"]
+        else:
+            assert "cutoff_audit" not in record
     summary=series.summarize(batch)
     assert all(v=={"planned":5,"attempted":5,"successful":5,"failed":0} for v in summary["counts"].values())
     assert all(p["input_tokens"] is None for p in summary["pairs"])
+    assert summary["pair_denominators"]["combined"] == {
+        "planned":5, "verdict":5, "provider_tokens":0, "human_claim_support":0}
     run=next((batch/"runs").iterdir())
     r=series.read(run/"run.json")
     p=series.read(batch/"review"/(run.name+".json"))
@@ -94,6 +102,7 @@ async def test_three_replicates_and_followups(tmp_path):
     repeated=await series.run(tmp_path,[("2026-11-25",tmp_path/"absent")],legacy.FIXTURE,"fixture",3,smoke=True)
     assert set(batches).isdisjoint(repeated) and (run/"run.json").read_bytes()==first_bytes
     assert all(v["failed"]==v["planned"]==5 for v in series.read(Path(repeated[0])/"summary.json")["counts"].values())
+    assert all(v["attempted"]==0 for v in series.read(Path(repeated[0])/"summary.json")["counts"].values())
 
 
 def test_pair_filters_and_structural_proxies(tmp_path):

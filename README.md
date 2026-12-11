@@ -63,3 +63,8 @@ The full workflow uses ten logical calls. The lead, each reviewer and the final 
 
 For reproducibility, pass `profile=trading_agents` explicitly to `/api/analyze` or `/api/entry/{symbol}`. Direct API calls keep the historical defaults when the parameter is omitted. The synthesis stores `debate_profile` and `risk_review`. Record both the debate profile and scoring policy when comparing decisions. The six-call historical replay has no archived reviewer responses and remains separate.
 
+## Experiment audits
+
+The RQ1 runners replay each supplemental snapshot using only records available before its decision cutoff. Audit records include both evidence hashes and counts of excluded records. In the single benchmark, inspect `cutoff_audits/SYMBOL.json`. Series runs embed `cutoff_audit` in each successful enriched input's run record. Batch summaries report usable pairs separately for verdicts, provider tokens and human claim support.
+
+From `backend`, use `python -m experiments.debate_outcomes --inputs ARCHIVE.json` with a schema-1 decision and candle archive. Results include cash and always-approve comparisons, acceptance among evaluable candidates, simulated fills, opening gaps and exclusions.
