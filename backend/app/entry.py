@@ -189,14 +189,7 @@ def historical_cases(symbol, data):
              "review_label": labels.get(c["case_id"], c.get("review_label"))} for c in data["cases"]]
 
 
-def decision(market, cases, risks, policy_version="pilot_v1"):
-    if policy_version not in POLICIES:
-        raise ValueError("Unknown entry policy")
-    verdict = market.get("trade_decision")
-    plan = market.get("paper_plan") or market.get("levels") or {}
-    levels = [plan.get(k) for k in ("stop_loss", "reference_entry", "take_profit")]
-    valid = all(type(x) in (float, int) and math.isfinite(x) for x in levels) and 0 < levels[0] < levels[1] < levels[2]
-    a = MARKET_POINTS.get(verdict)
+def linked_wallets(cases, risks):
     def identity(address):
         if not isinstance(address, str):
             return ""
@@ -217,6 +210,46 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
         if (free and r.get("level") in ("none", "low")) or (
                 not free and r.get("level") in ("low", "elevated", "high")):
             usable.append(r)
+    return usable
+
+
+def debate_inputs(cases, risks, cohort=None):
+    """Freeze observed inputs. Independent reviewer labels stay on the scoring side."""
+    usable = linked_wallets(cases, risks)
+    by_id = {r["case_id"]: r for r in usable}
+    sources = []
+    for case in cases:
+        risk = by_id.get(case["case_id"], {})
+        provenance = case.get("provenance") or {}
+        citations = evidence.distress_citations(provenance) if provenance.get("state_status") == "exact" else []
+        sources.append({"receipt_replay_exact": provenance.get("state_status") == "exact",
+                        "distress_citations": citations, "case_id": case["case_id"],
+                        "account": case["account"], "transaction": case["tx_hash"],
+                        "event_time": case["event_time"], "block_or_slot": case.get("block", case.get("slot")),
+                        "state_status": provenance.get("state_status", "exact" if case.get("pre_state_exact") else "unknown"),
+                        "trace_block_hash": provenance.get("block_hash"), "wallet_level": risk.get("level"),
+                        "read_time": risk.get("chain_time") or risk.get("as_of"),
+                        "read_block": (risk.get("observation") or {}).get("block", risk.get("slot")),
+                        "recent_leverage": risk.get("recent_leverage")})
+    flags = [r["recent_leverage"] for r in usable if type(r.get("recent_leverage")) is bool]
+    verified = [s for s in sources if s["receipt_replay_exact"]]
+    counts = {"distress_cases": sum(bool(s["distress_citations"]) for s in verified) if verified else None,
+              "linked_cases": len(cases), "usable_wallets": len(usable),
+              "high_risk_wallets": sum(r["level"] == "high" for r in usable) if usable else None,
+              "exact_pre_states": sum(s["state_status"] == "exact" for s in sources) if cases else None,
+              "leverage_assessed": len(flags), "leverage_flags": sum(flags) if flags else None}
+    return {"counts": counts, "cohort": cohort, "sources": sources}
+
+
+def decision(market, cases, risks, policy_version="pilot_v1"):
+    if policy_version not in POLICIES:
+        raise ValueError("Unknown entry policy")
+    verdict = market.get("trade_decision")
+    plan = market.get("paper_plan") or market.get("levels") or {}
+    levels = [plan.get(k) for k in ("stop_loss", "reference_entry", "take_profit")]
+    valid = all(type(x) in (float, int) and math.isfinite(x) for x in levels) and 0 < levels[0] < levels[1] < levels[2]
+    a = MARKET_POINTS.get(verdict)
+    usable = linked_wallets(cases, risks)
     wallet_breakdown = {}
     for r in usable:
         qualifies = r.get("level") == "low" or r.get("debt_free") is True

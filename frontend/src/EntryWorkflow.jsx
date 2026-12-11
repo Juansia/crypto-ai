@@ -224,6 +224,9 @@ export default function EntryWorkflow({ symbol }) {
             <p>{market.eth_prediction.quote.ticker} · observed {market.eth_prediction.observed_at}</p>
           </> : <p>{market.eth_prediction.status === "unavailable" ? "Feed unavailable." : "No eligible two-sided quote within the paper-trade horizon."}</p>}
         </div>}
+        {market?.lending?.counts && <p>Debate evidence · {market.lending.counts.usable_wallets} usable wallet reads
+          from {market.lending.counts.linked_cases} linked cases. Exact pre-states · {market.lending.counts.exact_pre_states ?? "unavailable"}.
+          Recent leverage flags · {market.lending.counts.leverage_flags ?? "unavailable"} ({market.lending.counts.leverage_assessed} assessed).</p>}
         {market?.risk_notes && <p>Risk manager · {market.risk_notes}</p>}
         <RiskReview review={market?.risk_review} />
         {market?.error && <p className="break-words text-critical">{market.error}</p>}

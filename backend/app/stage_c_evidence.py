@@ -83,15 +83,20 @@ def packet(case):
         return [events(row) if isinstance(row, list) else {k: row[k] for k in fields if k in row} for row in rows]
     target = events(case.get("target", case.get("target_events", nested.get("target"))))
     history = events(case.get("history", case.get("prior_events", nested.get("history"))))
-    citations = []
-    if audit["state_status"] == "exact" and audit["pre_tx_debt"] and audit["pre_tx_health_or_ltv"] is not None:
-        boundary = (audit.get("trace") or {}).get("before_boundary")
-        if (boundary == "below_threshold" if boundary else audit["pre_tx_health_or_ltv"] < 1):
-            citations.append("pre_tx_health_below_liquidation_boundary")
-    for event in (audit.get("trace") or {}).get("liquidations", []):
-        citations.append(f"liquidation_log_{event}")
+    citations = distress_citations(audit)
     return {"schema_version": SCHEMA, "codebook_version": BOOK, "id": case["case_id"],
             "event_time": case["event_time"], "account": case["account"], "tx_hash": case["tx_hash"],
             "network": case["network"], "protocol": case["protocol"], "target": target,
             "prior_activity": history, "history_status": case.get("history_status", nested.get("history_complete")),
             "provenance": audit, "distress_citations": citations}
+
+
+def distress_citations(audit):
+    citations = []
+    if audit["state_status"] == "exact" and audit.get("pre_tx_debt") and audit.get("pre_tx_health_or_ltv") is not None:
+        boundary = (audit.get("trace") or {}).get("before_boundary")
+        if (boundary == "below_threshold" if boundary else audit["pre_tx_health_or_ltv"] < 1):
+            citations.append("pre_tx_health_below_liquidation_boundary")
+    for event in (audit.get("trace") or {}).get("liquidations", []):
+        citations.append(f"liquidation_log_{event}")
+    return citations
