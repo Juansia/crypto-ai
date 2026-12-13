@@ -42,7 +42,7 @@ def test_unseen_accounts_excludes_training_and_validation_accounts_case_insensit
     assert [row["id"] for row in result["split_manifest"]["unseen_accounts"]] == ["new_1", "new_2"]
     assert unseen["by_group"]["history"]["no prior history"]["cases"] == 2
     assert unseen["history_gain"]["interval_95"] == [0.0, 0.0]
-    assert all(len(result["predictions"][key]["models"]) == 5 for key in ("new_1", "new_2"))
+    assert all(set(result["predictions"][key]["models"]) == {"RULES", *study.sequence.MODELS} for key in ("new_1", "new_2"))
 
 
 def test_accounts_with_earlier_unlabelled_or_missing_target_rows_are_already_seen():

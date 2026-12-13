@@ -51,6 +51,11 @@ def freeze(snapshot, timings=None):
                 field_unit = "unix milliseconds"
             elif key in ("points", "former"):
                 field_unit = "points" if key == "points" else "boolean"
+        if group == "lending":
+            source = "Paper entry linked wallet reads and historical transaction evidence"
+            instrument = snapshot["symbol"] + " selected lending cohort"
+            interval, field_unit = "cohort", "count"
+            transformation = "Counts over linked cases; leverage flags require a completed rule check"
         if group == "market":
             instrument = asset.get("paprika",instrument) + " USD"
         if group == "defi":

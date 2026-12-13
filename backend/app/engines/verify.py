@@ -166,8 +166,25 @@ def _bound_match(text, start, end, stated, tolerance, negative, evidence):
     return False
 
 
+_LENDING_COUNT = r"distress cases?|linked cases?|usable wallets?|high[- ]risk wallets?|exact pre[- ]states?|leverage assessed|leverage flags?"
+_COUNT_BEFORE = re.compile(rf"\b({_LENDING_COUNT})\s*(?:(?:is|are|of|at)\s+|[:=]\s*)?$", re.I)
+_COUNT_AFTER = re.compile(rf"^\s+({_LENDING_COUNT})\b", re.I)
+
+
+def _lending_match(text, start, end, value, evidence, cited_paths):
+    match = _COUNT_BEFORE.search(text[:start]) or _COUNT_AFTER.match(text[end:])
+    if not match:
+        return None
+    term = match[1].lower().replace("-", "_").replace(" ", "_")
+    field = term if term == "leverage_assessed" else term.rstrip("s") + "s"
+    expected = evidence.get("lending", {}).get(field)
+    return (type(expected) is int and expected == value and "$" not in text[start:end]
+            and not _UNIT_AFTER.match(text[end:]) and
+            (cited_paths is None or "lending." + field in cited_paths))
+
+
 def check(text: str, values: list[float], *, evidence: dict | None = None,
-          require_cited_value: bool = False) -> tuple[str, list[str]]:
+          require_cited_value: bool = False, cited_paths=None) -> tuple[str, list[str]]:
     """Return `text` with ungrounded figures replaced by REDACTED, plus those figures."""
     bad, out, cursor = [], [], 0
     if "[kalshi." in text and evidence is not None:
@@ -181,6 +198,10 @@ def check(text: str, values: list[float], *, evidence: dict | None = None,
     masked = CITATION.sub(_blank, text) if evidence is not None else text
     for start, end, stated, tolerance, negative in _figures(masked):
         bound = _bound_match(text, start, end, stated, tolerance, negative, evidence) if evidence is not None else None
+        if evidence is not None:
+            lending = _lending_match(text, start, end, -stated if negative else stated, evidence, cited_paths)
+            if lending is not None:
+                bound = lending
         if (bound is False or (require_cited_value and not _matches_cited_precision(stated, tolerance, negative, values))
                 or (bound is None and not _grounded(stated, tolerance, negative, values))):
             bad.append(text[start:end])

@@ -67,6 +67,21 @@ def test_kappa():
     assert agreement([("SAVINGS","SAVINGS")])["krippendorff_alpha_nominal"] == "undefined"
 
 
+def test_prepare_review_preserves_mixed_cohort_denominator(tmp_path, monkeypatch):
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path / "rounds")
+    pilot = tmp_path / "pilot"
+    for symbol, exact in [("ETH", 5), ("AAVE", 4)]:
+        _, cases, _ = sample(exact=exact)
+        cohort = entry.freeze(symbol, cases)
+        review.export(symbol, cohort, pilot / symbol / "review", STAMP)
+    out = tmp_path / "prepared"
+    totals = review.prepare_review(pilot, out)
+    assert totals == {"linked": 10, "exact": 9, "prepared": 5, "deferred": 5}
+    assert len(review.load(out / "ETH" / "argilla.json")["records"]) == 5
+    assert not (out / "AAVE").exists()
+    assert review.prepare_review(pilot, out) == totals
+
+
 def test_argilla_import(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
     _, cases, _ = sample()

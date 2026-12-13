@@ -314,6 +314,10 @@ async def wallet_risks(http, cases, *, tag="latest", audit=False):
                     observation["timestamp"], hf, evidence=history, raw_wad=raw_wad), timeout=60)
             except evm.ERRORS:
                 return {**evm.unknown("Incomplete pinned leverage history."), **evidence}
+        if "classified_borrows" in history:
+            evidence["recent_leverage"] = any(b["intent"] == "leverage_expansion"
+                                              and 0 <= observation["timestamp"] - b["t"] <= intent.RECENT
+                                              for b in history["classified_borrows"])
         if audit:
             evidence["history"] = history
         return {**risk_label(dict(position=pos, alert=alert, as_of=observation["as_of"])), **evidence}

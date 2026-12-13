@@ -485,6 +485,30 @@ def _split_record(observation: dict) -> dict:
             "transaction": observation["tx_hash"].lower()}
 
 
+def rule_prediction(observation):
+    """Apply the borrow rules using only events visible by the end of the target transaction."""
+    from app.engines import intent
+
+    target = observation["target"]
+    events = [{"t": e["t"], "tx": e.get("tx", observation["tx_hash"]), "kind": e["kind"], "platform": e.get("platform"),
+               "asset": e["token"], "amount": float(e.get("raw", 0))}
+              for e in target]
+    labels = {"repaid": "SHORT_TERM_CYCLING", "leverage_expansion": "LEVERAGING", "refinancing": "REFINANCING"}
+    borrows = intent.classify(events)
+    if borrows:
+        predictions = {labels.get(b["intent"], "INSUFFICIENT") for b in borrows}
+        return predictions.pop() if len(predictions) == 1 else "INSUFFICIENT"
+    kinds = {e["kind"] for e in events}
+    if kinds == {"repay"}:
+        return "DELEVERAGING"
+    debt = (observation.get("pre_state") or {}).get("debt_usd")
+    if debt is not None and kinds in ({"supply"}, {"withdraw"}):
+        if debt == 0:
+            return "SAVINGS"
+        return "COLLATERAL_ADDED" if "supply" in kinds else "COLLATERAL_WITHDRAWN"
+    return "INSUFFICIENT"
+
+
 def compare(observations: list[dict], labels: dict[str, str], groups: dict | None = None) -> dict:
     """Fit once on January-August and report two exploratory November-December tests.
 
@@ -537,7 +561,7 @@ def compare(observations: list[dict], labels: dict[str, str], groups: dict | Non
         unseen["blocked_by"] = reasons
         return result
 
-    predictions = {}
+    predictions = {"RULES": [rule_prediction(o) for o in test]}
     for model in sequence.MODELS:
         rng = random.Random(0) if model == "SHUFFLED" else None
         predict = fit([sequence.features(o, model, rng) for o in train], [labels[o["id"]] for o in train])

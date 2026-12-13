@@ -55,7 +55,7 @@ def audited(chat, snapshot, profile, checkpoint=None, temperature=.2, evidence_l
     return wrapped
 
 
-async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpoint,*,allow_legacy=False,temperature=.2,evidence_log=None):
+async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpoint,*,allow_legacy=False,temperature=.2,evidence_log=None,require_lending=False):
     evidence = json.JSONDecoder().raw_decode(user.split("FACTS:\n",1)[1])[0]
     system += CITATIONS
     financial = profile == "trading_agents"
@@ -64,6 +64,9 @@ async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpo
                    "Use explicit wording such as 'Daily reference entry is above SMA20' or "
                    "'4h reference entry is below SMA20' only when supported. Quote 24h price change "
                    "in signed percent units. Keep each factual statement in a separate sentence.")
+    needs_lending = (require_lending or schema in (RiskReview, ReviewedRisk)) and evidence.get("lending", {}).get("linked_cases", 0)
+    if needs_lending:
+        system += " Include a claim citing a lending field, its exact count and unit 'count'."
     record = {"stage":stage,"started":now(),"profile":profile,"status":"attempted","attempts":[],
               "temperature":temperature,
               "prompt_source_sha256":prompt_source_version(),"schema_sha256":digest(schema.model_json_schema()),
@@ -93,6 +96,11 @@ async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpo
                 raise ValueError("Missing structured claims")
             # Historical injected chat adapters keep their original signature and output.
             return raw
+        if needs_lending:
+            if not any(p.startswith("lending.") for c in clean["claims"]
+                       if "[unverified]" not in c["claim_text"] for p in c["snapshot_field_paths"]):
+                record.update(checked_note=clean, masking_diff=diff)
+                raise LLMError(f"{stage} needs a checked citation to the supplied lending cohort.")
         if evidence_log is not None:
             evidence_log.capture(stage, clean, diff)
         record.update(checked_note=clean,masking_diff=diff,status="successful")

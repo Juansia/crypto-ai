@@ -131,12 +131,16 @@ REVIEWERS = {
     "conservative": "Stress the downside, failed support, volatility and missing data. Identify the most credible loss scenario.",
     "neutral": "Compare both cases. Check timeframe conflicts, nearby resistance and repeated evidence. Explain whether waiting resolves uncertainty.",
 }
+LENDING_RULE = ("Use lending counts only for the selected cohort. Describe values as 'linked cases: N', "
+                "'usable wallets: N', 'high-risk wallets: N', 'exact pre-states: N', "
+                "'distress cases: N', 'leverage assessed: N' or 'leverage flags: N'. Cite the corresponding lending field. "
+                "Null means unavailable. Leverage flags are rule-derived. Discuss whether coverage "
+                "or risk changes the proposal. Never infer a market-wide rate or a final review label.")
 REVIEW_RULES = """
 Assess the daily long over up to seven days. Four-hour observations are context.
 Treat previous opinions as hypotheses. Check them against FACTS. Distinguish a live
 zone test from a confirmed close. Identify missing data without guessing. Use only
-the supplied levels. Code owns sizing and the final paper entry checks. Never claim
-wallet or historical review results. Give at least one verifiable claim with a
+the supplied levels. Code owns sizing and the final paper entry checks. Use only supplied wallet observations. Give at least one verifiable claim with a
 nonempty FACTS leaf path and its exact value and unit or window. Keep each field concise."""
 
 
@@ -232,6 +236,8 @@ protocol activity from derivatives positioning. Sentiment checks whether dated n
 concerns the asset. Use neutral when your domain lacks directional evidence and say what is
 missing. Do not reuse a market mood reading as independent news. Give a supporting observation
 and the strongest limitation in up to two short sentences per role. Cite exact FACTS paths."""
+    if "lending" in view:
+        prompt += "\n" + LENDING_RULE
     if view.get("zones", {}).get("state"):
         prompt += "\nUse zones for nearby support and resistance. Technical support/resistance fields are wider 30-candle extremes. Respect the reported confirmation state."
     if "eth_prediction" in view:
@@ -314,7 +320,7 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
     if economy:
         # The panel already interpreted the headlines. Preserve exact daily levels and both
         # timeframes in the debate brief. The judge independently checks the original snapshot.
-        brief = {key: view[key] for key in ("symbol", "as_of", "headlines_status", "analogues", "kalshi", "eth_prediction", "zones") if key in view}
+        brief = {key: view[key] for key in ("symbol", "as_of", "headlines_status", "analogues", "kalshi", "eth_prediction", "zones", "lending") if key in view}
         brief["technical"] = {frame: {k: row.get(k) for k in ("trend", "rsi_14", "macd_state", "entry", "stop_loss", "take_profit")}
                               for frame, row in view["technical"].items()}
         views = {role: section for role, section in shared_panel.items() if role != "headlines"}
@@ -329,6 +335,8 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
                         'answer the strongest opposing point. JSON {"argument":"one sentence, at most 35 words"}.')
         bull_role = "Bullish Researcher: argue for the asset. " + instructions
         bear_role = "Bearish Researcher: argue against the asset. " + instructions
+    if "lending" in view:
+        memory += "\n" + LENDING_RULE
     if "kalshi" in view:
         memory += "\n" + KALSHI_RULE
     if "eth_prediction" in view:
