@@ -57,7 +57,21 @@ python -m experiments.debate_risk_eval report study study/all-arms
 
 The all-arms prediction uses the configured provider for 21 logical calls per observation before retries. Give each analyst only `review.json` and a copy of `submission-template.json`. Each records a distinct reviewer identity, a verdict and an evidence-based reason for every case. Resolve disagreements with `adjudicate study CASE_ID LABEL "reason" "adjudicator"`. The report exposes completion by arm and computes accuracy differences over cases with all four predictions and a finalized reference. Successful model arms also export checked manager passages to `claim-review/` and matching blank forms to `claim-forms/` for the existing `experiments.stage_a_claims import` workflow.
 
-The November pilot supplies five coin observations from one collection window. Its rules-only replay gives two rejections and three reductions. There are no independent paper-verdict labels for this pilot yet. For context, replaying the earlier ETH debate archive gives 21 notes; each model group covers only two entry dates, and all 15 filled simulated entries lost money under the recorded five-basis-point fee per side. Those older notes used market evidence alone.
+##### November pilot results
+
+The five frozen observations came from one collection window. The rules-only replay gave two rejections and three reductions. The December 11, 2026 Z.AI runs completed three single-LLM verdicts across two model versions.
+
+| Coin | Rules | Single LLM with lending evidence | Market-only debate | Debate with lending evidence |
+| --- | --- | --- | --- | --- |
+| ETH | Reduce | — | — | — |
+| SOL | Reduce | — | — | — |
+| HYPE | Reject | Reduce (GLM-4.7-Flash) | — | — |
+| AAVE | Reject | Reduce (GLM-4.5-Flash) | — | — |
+| UNI | Reduce | Reject (GLM-4.7-Flash) | — | — |
+
+A dash denotes a missing verdict. Z.AI returned repeated HTTP 429 responses with code `1305` (temporary overload), and the 4.7 Flash run also encountered connection failures. Zero cases completed both debate arms on the same model, so the effect of adding lending evidence to the debate remains unmeasured. Independent paper-verdict labels are still pending. [Z.AI error reference](https://docs.z.ai/api-reference/api-code)
+
+The earlier market-only ETH archive contains 21 notes. Each model group covers two entry dates. All 15 simulated entries that filled lost money under the recorded five-basis-point fee per side.
 
 The intent study also scores a deterministic transaction-rule baseline alongside the fitted M1–M4 and shuffled-history models on the same held-out cases. On the provisional single-AI reference, 40 test cases from 33 accounts yielded macro-F1 of 0.516 for rules and 0.937 for M3 (regularized logistic regression with unordered history features). This comparison uses the archived label-sheet evidence. Independent adjudicated intent evaluation retains its exact-state eligibility requirements.
 
