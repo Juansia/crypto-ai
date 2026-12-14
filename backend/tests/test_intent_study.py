@@ -1,3 +1,4 @@
+import asyncio
 import json
 import random
 
@@ -33,6 +34,70 @@ def test_history_is_strictly_before_the_target_in_execution_order():
     assert sequence.split(EVENTS, "not-there") == ([], [])
 
 
+def test_liquidation_collateral_units_and_standard_rpc_timestamp(monkeypatch):
+    calls = []
+    token = study.ETH_LIKE[0]
+    collateral = study.onchain._topic(token)
+    raw = f"{123456:064x}{2 * 10**18:064x}"
+    async def rpc(_, method, params):
+        calls.append((method, params))
+        if method == "eth_getBlockByNumber":
+            return {"timestamp": "0x90"}
+        span = params[0]
+        if span["topics"][0] != study.LIQUIDATION or int(span["fromBlock"], 16) != 1000:
+            return []
+        log = {"address": study.onchain.AAVE_POOL, "topics": [study.LIQUIDATION, collateral,
+               study.onchain._topic(study.USDC), collateral], "blockNumber": "0x400",
+               "logIndex": "0x1", "transactionHash": "0xAB", "data": "0x" + raw}
+        return [log, dict(log, logIndex="0x2")]
+    monkeypatch.setattr(study.onchain, "_rpc", rpc)
+    events = asyncio.run(study.account_events(None, token, 1500))
+    assert len(events) == 2
+    assert [name for name, _ in calls].count("eth_getBlockByNumber") == 1
+    spans = [params[0] for name, params in calls if name == "eth_getLogs"]
+    assert [(s["fromBlock"], s["toBlock"]) for s in spans] == [
+        ("0x0", hex(999)), ("0x0", hex(999)), (hex(1000), hex(1500)), (hex(1000), hex(1500))]
+    assert sequence.split(events, "0xab")[0] == events
+    assert events[0]["t"] == 144
+    tokens = {token: {"symbol": "WETH", "decimals": 18}}
+    assert "2.0000 WETH" in study._describe(events, tokens)
+    del events[0]["amount_basis"]
+    assert "legacy amount unavailable" in study._describe(events[:1], tokens)
+
+
+def test_multi_operation_stratum_is_independent_of_log_order():
+    pairs = [("tx", "who", kind) for kind in ("supply", "repay", "borrow")]
+    assert study.choose(pairs, set(), 1) == study.choose(pairs[::-1], set(), 1)
+
+
+def test_latest_fixed_preserves_recency_while_permuting_earlier_slots():
+    history = [[event(i, 0, str(i), kind)] for i, kind in enumerate(("borrow", "supply", "repay"))]
+    case = {**observation(), "history": history}
+    prefix = len(sequence.features(case, "M3")) + len(sequence.KINDS)
+    ordered = sequence.features(case, "M4")
+    shuffled = sequence.features(case, "LATEST_FIXED", random.Random(1))
+    assert ordered[:prefix] == shuffled[:prefix]
+    assert ordered[prefix:] != shuffled[prefix:]
+
+
+def test_concurrent_csv_saves_keep_both_labels(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(study, "RESULTS", tmp_path)
+    path = tmp_path / "intent_labels_A.csv"
+    path.write_text("id,cohort\none,scoped\ntwo,scoped\n")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(lambda key: study.save_label("A", key, "SAVINGS", "evidence"), ("one", "two")))
+    assert study.read_labels()["A"] == {"one": "SAVINGS", "two": "SAVINGS"}
+
+
+def test_legacy_csv_excludes_exact_only_and_unverified_liquidations():
+    exact = {**observation(), "pre_state_status": "exact"}
+    legacy = observation("liquidated", key="old")
+    eligible, excluded = study.csv_population([exact, legacy, observation(key="valid")])
+    assert [o["id"] for o in eligible] == ["valid"]
+    assert set(excluded) == {"x", "old"}
+
+
 def test_changing_anything_from_the_target_onward_leaves_the_history_alone():
     changed = [e if (e["block"], e["log"]) < (300, 7) else {**e, "kind": "liquidated", "raw": 99} for e in EVENTS]
     changed.append(event(300, 10, "new-later", "borrow"))
@@ -56,18 +121,40 @@ def observation(history_kind=None, label_time=T0, account="0xa", key="x"):
 def test_each_model_adds_to_the_one_before_and_only_the_order_models_see_order():
     o = observation("borrow")
     sizes = {model: len(sequence.features(o, model)) for model in sequence.MODELS}
-    assert sizes == {"M1": 7, "M2": 12, "M3": 20, "M4": 112, "SHUFFLED": 112}
-    assert sequence.features(o, "M2")[:7] == sequence.features(o, "M1")
+    assert sizes == {"M1": 8, "M2": 17, "M3": 28, "M4": 128, "SHUFFLED": 128, "LATEST_FIXED": 128}
+    assert sequence.features(o, "M2")[:8] == sequence.features(o, "M1")
     two = {**o, "history": [[event(1, 0, "h1", "borrow")], [event(2, 0, "h2", "supply")]]}
     swapped = {**two, "history": two["history"][::-1]}
-    assert sequence.features(two, "M3")[:19] == sequence.features(swapped, "M3")[:19]     # counts ignore order
+    assert sequence.features(two, "M3") == sequence.features(swapped, "M3")     # counts ignore order
+    assert sequence.features(two, "M4")[:sizes["M3"]] == sequence.features(two, "M3")
     assert sequence.features(two, "M4") != sequence.features(swapped, "M4")
-    assert sequence.features({**o, "pre_state": None}, "M2")[7:] == [0.0, 0.0, 0.0, 0.0, 1.0]
+    assert sequence.features({**o, "pre_state": None}, "M2")[8:13] == [0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+def test_ratios_and_rules_require_comparable_amounts():
+    o = observation()
+    repay = dict(o["target"][0], raw=100, amount_usd=200)
+    assert sequence._financial_ratios([repay], o["pre_state"]) == pytest.approx([sequence.math.log1p(.5), 0, 0, 0])
+    assert sequence._financial_ratios(o["target"], o["pre_state"])[1] == 1
+    borrow = dict(repay, tx="prior", kind="borrow", t=repay["t"]-1)
+    assert study.rule_prediction(dict(o, target=[repay], history=[[borrow]])) == "SHORT_TERM_CYCLING"
+    supply = dict(repay, kind="supply", token="weth", amount_usd=None)
+    assert study.rule_prediction(dict(o, target=[dict(borrow, tx="t"), supply])) == "INSUFFICIENT"
+    assert study.rule_prediction(dict(o, target=[dict(borrow, tx="t"), dict(supply, amount_usd=200)])) == "LEVERAGING"
+
+
+def test_permutation_gain_means_seed_scores_and_reports_zero_for_identical_models():
+    truth = ["LEVERAGING", "SAVINGS"]
+    flipped = truth[::-1]
+    gain = study.permutation_gain(["a", "b"], truth, truth, [truth, flipped])
+    assert gain["seed_differences"] == [0, 1] and gain["difference"] == .5
+    assert study.permutation_gain(["a", "a"], truth, truth, [truth, truth])["interval_95"] == [0, 0]
 
 
 def test_macro_f1_kappa_and_the_reference_label():
     truth = ["LEVERAGING", "LEVERAGING", "DELEVERAGING", "REFINANCING"]
     assert study.macro_f1(truth, truth) == 1.0
+    assert study.macro_f1(["LEVERAGING", "LEVERAGING"], ["LEVERAGING", "SAVINGS"]) == pytest.approx(2/3)
     # LEVERAGING: 1 hit, 1 claimed, 2 actual = 2/3; DELEVERAGING: 1 hit, 2 claimed, 1 actual = 2/3; REFINANCING 1; INSUFFICIENT absent.
     assert study.macro_f1(truth, ["LEVERAGING", "DELEVERAGING", "DELEVERAGING", "REFINANCING"]) == pytest.approx((2 / 3 + 2 / 3 + 1) / 3)
     assert study.kappa(["LEVERAGING", "REFINANCING"], ["LEVERAGING", "REFINANCING"]) == 1.0
@@ -168,7 +255,7 @@ def test_the_dashboard_summary_counts_each_cohort_and_reports_labels_without_sco
     made = [{**o, "stratum": "repay"} for o in synthetic(4, 11, 0)[0]]
     pilot = {**made[0], "id": "p", "cohort": "pilot", "history": []}
     labels = {"A": {"s0": "LEVERAGING", "s1": "REFINANCING"}, "B": {"s0": "REFINANCING"}}
-    result = study.summary(made + [pilot], labels, None)
+    result = study.summary(made + [pilot], {"counts": {r: len(v) for r, v in labels.items()}, "labelled_by_both": 1}, None)
     assert result["pilot"]["cases"] == 1 and result["pilot"]["with_history"] == 0
     assert result["confirmatory"]["cases"] == 4 and result["confirmatory"]["with_history"] == 4
     assert result["confirmatory"]["split"] == {"train": 0, "validation": 0, "test": 4}
@@ -230,6 +317,7 @@ def test_the_panel_run_waits_for_all_three_annotators_and_is_saved_apart(tmp_pat
     study.evaluate_panel()
     done = json.loads((tmp_path / "intent_study_panel.json").read_text())
     assert done["status"] == "EVALUATED" and done["agreement"]["two_agree"] == 60 and done["macro_f1"]["M3"] == 1.0
+    assert done["classes"]["test"] == {"SAVINGS": 20}
     assert done["agreement"]["pairs"]["claude-chatgpt"]["raw"] == 1.0 and done["agreement"]["pairs"]["human-claude"]["raw"] == 0.0
     assert not (tmp_path / "intent_study.json").exists()
 

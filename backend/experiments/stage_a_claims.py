@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+from experiments.annotation import agreement
 from pathlib import Path
 from app.stage_a_artifacts import digest, leaves, stamp, write
 
@@ -19,9 +20,20 @@ def packet(raw,view,snapshot_id,manifest,when):
     structured=raw.get("claims",[])
     note={k:raw[k] for k in ("bull_case","bear_case","answer","risk_notes") if k in raw}
     visible_fields=dict(leaves(view))
-    passages=list(dict.fromkeys(t for s in [*note.values(),*[c["claim_text"] for c in structured]] for t in atomic(s)))
-    for i,text in enumerate(passages):
-        links=[c for c in structured if text in atomic(c["claim_text"])]
+    # Each mask can stand for a different rejected statement. Only merge visible text.
+    passages = {}
+    sources = [(text, None) for text in note.values()]
+    sources.extend((claim["claim_text"], claim) for claim in structured)
+    for source, claim in sources:
+        for passage in atomic(source):
+            # Consecutive redacted sentences can lose their original punctuation.
+            pieces = re.split(r"(?<=\[unverified\])\s+(?=\[unverified\])", passage)
+            for text in pieces:
+                key = len(passages) if "[unverified]" in text else text.rstrip(".,;:!?").strip()
+                _, links = passages.setdefault(key, (text, []))
+                if claim is not None:
+                    links.append(claim)
+    for i, (text, links) in enumerate(passages.values()):
         paths=list(dict.fromkeys(p for c in links for p in c["snapshot_field_paths"] if p in visible_fields))
         sources=[manifest.get(p,manifest.get(p+".title",{})).get("source","missing_link") for p in paths]
         evidence_fields = []
@@ -47,6 +59,7 @@ def audit(packet,labels):
     denom=len(expected)-sum(v=="nonfactual" for v in labels.values())
     return {"factual_labeled":len(factual),"pending":len(expected)-len(labels),
             "annotation_coverage":len(factual)/denom if denom else None,
+            "contradicted_rate":factual.count("contradicted")/len(factual) if factual else None,
             "supported_rate":factual.count("supported")/len(factual) if factual else None,
             "decidable_fraction":sum(v!="insufficiently_evidenced" for v in factual)/len(factual) if factual else None}
 
@@ -63,10 +76,19 @@ def minicheck(packet,checker,labels):
     predicted,probs,*_=checker.score(docs=[doc]*len(rows),claims=[r["text"] for r in rows]) if rows else ([],[])
     scores=[{"claim_id":r["claim_id"],"support_score":float(p),"prediction":bool(v)}
             for r,v,p in zip(rows,predicted,probs,strict=True)]
-    paired=[s["prediction"]==(labels[s["claim_id"]]=="supported") for s in scores
-            if labels.get(s["claim_id"]) in ("supported","contradicted")]
-    return {"checker":"lytang/MiniCheck-Flan-T5-Large","scores":scores,"paired_decidable":len(paired),
-            "agreement":sum(paired)/len(paired) if paired else None}
+    paired = [(labels[row["claim_id"]], "supported" if row["prediction"] else "contradicted")
+              for row in scores if labels.get(row["claim_id"]) in ("supported", "contradicted")]
+    stats = agreement(paired, ("supported", "contradicted"))
+    matrix = stats["confusion_matrix"]
+    tp = matrix["supported"]["supported"]
+    fp = matrix["contradicted"]["supported"]
+    fn = matrix["supported"]["contradicted"]
+    return {"checker": "lytang/MiniCheck-Flan-T5-Large", "scores": scores, "paired_decidable": len(paired),
+            "agreement": stats["matched"] / len(paired) if paired else None,
+            "cohens_kappa": stats["cohens_kappa"], "confusion_matrix": matrix,
+            "support_precision": tp / (tp + fp) if tp + fp else None,
+            "support_recall": tp / (tp + fn) if tp + fn else None,
+            "support_f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None}
 
 
 if __name__=="__main__":

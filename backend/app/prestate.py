@@ -9,6 +9,7 @@ https://github.com/ethereum/go-ethereum/blob/v1.16.7/eth/state_accessor.go#L223-
 import re
 
 import httpx
+from eth_utils import function_signature_to_4byte_selector
 
 from . import onchain
 
@@ -54,6 +55,8 @@ class Archive:
         self._url = url
         self._chain_id = chain_id
         self._pool = pool
+        self._price_oracles = {}
+        self._prices = {}
         self._verified = False
         self._unsupported_reason: str | None = None
 
@@ -74,6 +77,49 @@ class Archive:
             if "result" in body:
                 return body["result"]
         raise _Unavailable(f"{method} did not return an RPC result")
+
+    async def value_event(self, event):
+        """Attach an optional USD estimate using the Aave oracle at the event's parent block."""
+        if not self._url or self._chain_id != 1 or event.get("kind") not in ("borrow", "repay", "supply"):
+            return
+        height = event["block"] - 1
+        token = event["token"].lower()
+        if height < 0 or not _ADDRESS.fullmatch(token):
+            return
+
+        async def word(address, signature, args=""):
+            selector = function_signature_to_4byte_selector(signature).hex()
+            result = await self._rpc("eth_call", [{"to": address, "data": "0x" + selector + args}, hex(height)])
+            if not isinstance(result, str) or not _HASH.fullmatch(result):
+                raise _Unavailable("Invalid historical price response")
+            return int(result, 16)
+
+        try:
+            if height not in self._price_oracles:
+                if await self._rpc("eth_chainId", []) != "0x1":
+                    return
+                provider = await word(self._pool, "ADDRESSES_PROVIDER()")
+                oracle = await word(f"0x{provider:040x}", "getPriceOracle()")
+                oracle = f"0x{oracle:040x}"
+                if await word(oracle, "BASE_CURRENCY()") != 0:
+                    return
+                unit = await word(oracle, "BASE_CURRENCY_UNIT()")
+                if unit == 0:
+                    return
+                self._price_oracles[height] = oracle, unit
+            oracle, unit = self._price_oracles[height]
+            if (height, token) not in self._prices:
+                price = await word(oracle, "getAssetPrice(address)", token[2:].zfill(64))
+                decimals = await word(token, "decimals()")
+                if price == 0 or decimals > 255:
+                    return
+                self._prices[height, token] = price, decimals
+            price, decimals = self._prices[height, token]
+        except _Unavailable:
+            return
+        event.update(amount_usd=(event["raw"] * price) / (10**decimals * unit),
+                     price_block=height, price_oracle=oracle)
+
 
     async def _trace(self, call: dict, block_hash: str, index: int):
         return await self._rpc("debug_traceCall", [call, block_hash, {

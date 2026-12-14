@@ -15,6 +15,9 @@ from app import entry, entry_hype, entry_sol, net, onchain, stage_b_evm
 from app.stage_c_evidence import provenance, immutable, canonical, SCHEMA
 from app.entry_ethereum import TRANSFER
 from experiments import annotation
+from experiments.intent_study import LIQUIDATION
+
+WRAP_EVENTS = {"0x" + keccak(text=sig).hex() for sig in ("Deposit(address,uint256)", "Withdrawal(address,uint256)")}
 
 
 DEFAULT_POOL_SOURCE = "https://eth.drpc.org"
@@ -35,7 +38,10 @@ async def read_rpc(http, url, name, params):
     except (httpx.HTTPError, ValueError) as error:
         raise StreamError(f"{name} failed: {type(error).__name__}") from None
     if not isinstance(body, dict) or "result" not in body or body.get("error"):
-        code = (body.get("error") or {}).get("code") if isinstance(body, dict) else None
+        error = body.get("error") if isinstance(body, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        if isinstance(error, dict) and re.search(r"(?:index|transaction).*out of (?:range|bounds)", str(error.get("message")), re.I):
+            raise StreamError("Transaction index out of range")
         raise StreamError(f"{name} returned no usable result (trace API code {code})")
     return body["result"]
 
@@ -44,12 +50,16 @@ def selected_wallet_log(events, asset, participants):
     """Find a token owner whose full balance change can be read from the transaction logs."""
     delta = {}
     skip = set()
+    asset = asset.lower()
+    participants = {topic.lower() for topic in participants}
     linked = set(participants)
     for event in events:
         if event["address"].lower() != asset or event.get("removed"):
             continue
-        topics = event["topics"]
+        topics = [topic.lower() for topic in event["topics"]]
         if topics and topics[0] == TRANSFER:
+            if len(topics) < 3:
+                raise StreamError("Malformed reserve Transfer log")
             sender, receiver = topics[1:3]
             # A participant may unwrap or forward everything. A direct counterparty
             # can still witness the cursor. Never follow unrelated transfer chains.
@@ -58,7 +68,7 @@ def selected_wallet_log(events, asset, participants):
             amount = int(event["data"], 16)
             delta[sender] = delta.get(sender, 0) - amount
             delta[receiver] = delta.get(receiver, 0) + amount
-        elif len(topics) == 2:
+        elif len(topics) == 2 and topics[0] in WRAP_EVENTS:
             # A WETH deposit or withdrawal changes the reserve's balances without a Transfer record.
             skip.add(topics[1])
     candidates = [(k in participants, abs(v), k, v) for k, v in delta.items()
@@ -69,7 +79,7 @@ def selected_wallet_log(events, asset, participants):
     return owner, amount
 
 
-async def snapshot(client, url, state, record, participants):
+async def snapshot(client, url, state, record, participants, transaction_count):
     block_hash = state["blockHash"]
     block = {"blockHash": block_hash, "requireCanonical": True}
     call = onchain.position_call(record["account"])
@@ -79,17 +89,24 @@ async def snapshot(client, url, state, record, participants):
     balance_call = {
         "to": record["asset_contract"], "data": "0x70a08231" + owner[2:]}
     boundary = int(state["transactionIndex"], 16)
-    async def read(idx, method):
+    async def read(idx, method, selector):
         if method == "eth_callMany":
             measurement = await read_rpc(client, url, method, [
-                [{"transactions": [call, balance_call]}], {"blockNumber": block, "transactionIndex": idx}])
+                [{"transactions": [call, balance_call]}], {"blockNumber": selector, "transactionIndex": idx}])
+            if not isinstance(measurement, list) or len(measurement) != 1:
+                raise StreamError("Invalid callMany bundle")
             pair = measurement[0]
             key = "value"
+        elif method == "eth_call":
+            pair = [{"output": await read_rpc(client, url, method, [request, selector])} for request in (call, balance_call)]
+            key = "output"
         else:
             pair = [await read_rpc(client, url, method, [request, block_hash, {
                 "txIndex": hex(idx), "tracer": "callTracer", "tracerConfig": {"onlyTopCall": True}
             }]) for request in (call, balance_call)]
             key = "output"
+        if not isinstance(pair, list) or len(pair) != 2 or any(not isinstance(item, dict) or not isinstance(item.get(key), str) for item in pair):
+            raise StreamError("Incomplete indexed RPC response")
         position, balance = pair
         if position.get("error") or balance.get("error"):
             raise StreamError("Indexed position or balance call failed")
@@ -98,20 +115,40 @@ async def snapshot(client, url, state, record, participants):
             raise StreamError("Invalid reserve balance response")
         return raw, stage_b_evm.parse(raw), int(balance[key], 16)
 
-    method = "eth_callMany"
-    try:
-        before, after = [await read(i, method) for i in (boundary, boundary + 1)]
-    except StreamError as first:
-        method = "debug_traceCall"
+    failures = []
+    for method, selector in (("eth_callMany", block), ("eth_callMany", state["blockNumber"]),
+                             ("debug_traceCall", block), ("debug_traceCall", state["blockNumber"])):
         try:
-            before, after = [await read(i, method) for i in (boundary, boundary + 1)]
-        except StreamError as second:
-            raise StreamError(f"{first}. Fallback failed. {second}") from None
-    if after[2] - before[2] != expected:
-        raise StreamError("The account trace did not reproduce the wallet movement recorded on the receipt")
+            before = await read(boundary, method, selector)
+            try:
+                probe = await read(transaction_count + 1, method, selector)
+            except StreamError as error:
+                if "out of range" not in str(error).lower() and "out of bounds" not in str(error).lower():
+                    raise
+                cursor_check = "rejected"
+            else:
+                # Reth can clamp a cursor beyond the block. Require the canonical end state
+                # and an independent, nonzero balance delta across the actual transaction.
+                if method != "eth_callMany" or probe != await read(None, "eth_call", selector):
+                    raise StreamError("Unverified transaction cursor")
+                cursor_check = "clamped to verified block end"
+            after_method = "eth_call" if boundary + 1 == transaction_count else method
+            after = await read(boundary + 1, after_method, selector)
+            if after[2] - before[2] != expected:
+                raise StreamError("Trace does not match receipt balance delta")
+            break
+        except (StreamError, ValueError) as error:
+            failures.append(str(error))
+    else:
+        raise StreamError("Indexed replay failed: " + " / ".join(failures))
+    if selector == state["blockNumber"]:
+        confirmed = await read_rpc(client, url, "eth_getBlockByNumber", [selector, False])
+        if confirmed["hash"].lower() != block_hash.lower():
+            raise StreamError("Block changed during numbered replay")
     return {
         "block_id": block_hash, "tx_index": boundary, "pool": call["to"], "trace_input": call["data"],
-        "method": method, "before": before[1]["position"], "after": after[1]["position"],
+        "method": method, "after_method": after_method, "cursor_check": cursor_check,
+        "before": before[1]["position"], "after": after[1]["position"],
         "before_boundary": before[1]["liquidation_status"], "after_boundary": after[1]["liquidation_status"],
         "before_output": before[0], "after_output": after[0],
         "stage_c_trace": {"contract": record["asset_contract"], "owner": "0x" + owner[-40:],
@@ -125,8 +162,9 @@ def storage_layout(implementation):
     """Only associate a compiler layout with byte-identical deployed runtime code."""
     root = os.getenv("STAGE_C_LAYOUT_DIR")
     code_hash = implementation.get("runtime_keccak256")
-    if not root or not code_hash:
+    if not root or not isinstance(code_hash, str) or not re.fullmatch(r"0x[0-9a-fA-F]{64}", code_hash):
         return {"status": "unavailable"}
+    code_hash = code_hash.lower()
     try:
         artifact = json.loads((Path(root) / (code_hash + ".json")).read_text(encoding="utf-8"))
         runtime = artifact["deployedBytecode"]["object"]
@@ -151,21 +189,42 @@ async def trace_case(client, url, row):
             or int(info["blockNumber"], 16) != row["block"]):
         raise StreamError("Receipt does not match the frozen transaction")
     pool = entry_hype.POOL if row["network"] == "hyperevm" else onchain.AAVE_POOL
-    actions = [
-        event for event in info["logs"] if event["address"].lower() == pool
-        and len(event["topics"]) >= 3 and event["topics"][0] in onchain.EVENTS
-        and event["topics"][1] == onchain._topic(row["asset_contract"])
-        and event["topics"][2] == onchain._topic(account) and not event.get("removed")
-    ]
+    block = await read_rpc(client, url, "eth_getBlockByNumber", [hex(row["block"]), False])
+    index = int(info["transactionIndex"], 16)
+    if (not block or block["hash"].lower() != info["blockHash"].lower() or int(block["number"], 16) != row["block"]
+            or not 0 <= index < len(block["transactions"]) or block["transactions"][index].lower() != tx.lower()
+            or any(source.get(k) not in (None, index) for source in (row, row.get("evidence") or {}, row.get("provenance") or {})
+                   for k in ("pre_state_tx_index", "tx_index", "transaction_index"))
+            or any(source.get(k) is not None and source[k].lower() != block["hash"].lower() for source in (row, row.get("evidence") or {}, row.get("provenance") or {})
+                   for k in ("pre_state_block_hash", "block_hash"))):
+        raise StreamError("Canonical block or transaction order differs from the receipt or frozen case")
+    asset = onchain._topic(row["asset_contract"])
+    owner = onchain._topic(account)
+    participants = {owner}
+    actions, liquidations = [], []
+    for event in info["logs"]:
+        if event["address"].lower() != pool.lower() or event.get("removed"):
+            continue
+        topics = [t.lower() for t in event["topics"]]
+        if len(topics) == 4 and topics[0] == LIQUIDATION and topics[3] == owner:
+            liquidations.append(int(event["logIndex"], 16))
+            if asset not in topics[1:3]:
+                continue
+            kind = "liquidated"
+            # The liquidator is the third unindexed ABI word.
+            participants.add("0x" + event["data"][130:194].lower())
+        elif len(topics) >= 3 and topics[0] in onchain.EVENTS and topics[1:3] == [asset, owner]:
+            kind = onchain.EVENTS[topics[0]][0]
+            if kind in ("supply", "borrow"):
+                participants.add(event["data"][:66].lower())
+            elif len(topics) >= 4:
+                participants.add(topics[3])
+        else:
+            continue
+        actions.append({"log_index": int(event["logIndex"], 16), "action": kind})
     if not actions:
-        raise StreamError("No linked Aave pool event for this wallet and reserve on the transaction receipt")
-    participants = {onchain._topic(account)}
-    for event in actions:
-        if onchain.EVENTS[event["topics"][0]][0] in ("supply", "borrow"):
-            participants.add(event["data"][:66].lower())
-        elif len(event["topics"]) >= 4:
-            participants.add(event["topics"][3].lower())
-    result = await snapshot(client, url, info, row, participants)
+        raise StreamError("No linked pool event for this wallet and reserve")
+    result = await snapshot(client, url, info, row, participants, len(block["transactions"]))
     async def rpc(method, params):
         try:
             return await read_rpc(client, url, method, params)
@@ -174,21 +233,8 @@ async def trace_case(client, url, row):
     result["block_end_implementation"] = await stage_b_evm.implementation(
         rpc, {"pool": pool, "block": row["block"]})
     result["block_end_layout"] = storage_layout(result["block_end_implementation"])
-    block = await read_rpc(client, url, "eth_getBlockByNumber", [hex(row["block"]), False])
-    index = result["tx_index"]
-    if (not block or block["hash"] != info["blockHash"] or int(block["number"], 16) != row["block"]
-            or not 0 <= index < len(block["transactions"]) or block["transactions"][index].lower() != tx.lower()
-            or any(source.get(k) not in (None, index) for source in (row, row.get("evidence") or {}, row.get("provenance") or {})
-                   for k in ("pre_state_tx_index", "tx_index", "transaction_index"))
-            or any(source.get(k) not in (None, block["hash"]) for source in (row, row.get("evidence") or {}, row.get("provenance") or {})
-                   for k in ("pre_state_block_hash", "block_hash"))):
-        raise StreamError("Canonical block or transaction order differs from the receipt or frozen case")
-    result["source_events"] = [{"log_index": int(event["logIndex"], 16),
-                              "action": onchain.EVENTS[event["topics"][0]][0]} for event in actions]
-    result["liquidations"] = [int(log["logIndex"], 16) for log in info["logs"]
-        if log["address"].lower() == pool and len(log["topics"]) == 4
-        and log["topics"][0] == "0xe413a321e8681d831f4dbccbca790d2952b56f977908e45be37335533e005286"
-        and log["topics"][3] == onchain._topic(account) and not log.get("removed")]
+    result["source_events"] = actions
+    result["liquidations"] = liquidations
     return result
 
 
@@ -246,6 +292,8 @@ def solana_evidence(row, block, tx, match):
 
 
 async def reconstruct_cases(symbol, original, url):
+    if any(row.get("network") != entry.ROUTES[symbol][0] for row in original):
+        raise ValueError("Case network differs from asset route")
     updated = []
     items = []
     source_name = "Solana finalized RPC" if symbol == "SOL" else urlparse(url).hostname

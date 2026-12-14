@@ -46,8 +46,8 @@ function writeJson(path, method, payload) {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
   }).then((response) => response.json());
 }
-export const saveLabel = (reviewer, roundId, id, label, evidence) =>
-  writeJson(`/api/intent-labels/${reviewer}/${encodeURIComponent(id)}`, "PUT", { round_id: roundId, label, evidence });
+export const saveLabel = (reviewer, roundId, id, label, evidence, evidenceCitation) =>
+  writeJson(`/api/intent-labels/${reviewer}/${encodeURIComponent(id)}`, "PUT", { round_id: roundId, label, evidence, evidence_citation: evidenceCitation });
 export const submitLabels = (reviewer, roundId) =>
   writeJson(`/api/intent-labels/${reviewer}/submission`, "POST", { round_id: roundId });
 export const fetchAdjudication = () => getJson("/api/intent-adjudication").then((r) => r.json());

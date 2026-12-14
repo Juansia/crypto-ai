@@ -75,6 +75,7 @@ async def run(source, root, seed, sequential=False, *, resume=False):
     random.Random(seed).shuffle(profiles)
     if resume and profiles != list(prior):
         raise ValueError("Parent order mismatch")
+    concurrency = 1 if sequential or provider == "glm" else 2
     records = {}
     for order, profile in enumerate(profiles):
         row = {**stamp(now()), "series_id": series_id, "batch_id": batch_id,
@@ -84,14 +85,14 @@ async def run(source, root, seed, sequential=False, *, resume=False):
                "exact_model_id": model, "profile": profile, "temperature": .2,
                "request_settings": config.PROVIDERS[provider]["extra"], "status": "planned",
                "order": order, "order_seed": seed, "order_seed_scope": "condition order only",
-               "provider_concurrency": 1 if sequential or provider == "glm" else 2,
+               "provider_concurrency": concurrency,
                "review_id": uuid4().hex}
         if resume:
             row["parent_batch_id"] = source.name
         records[profile] = row
         write(batch / "runs" / row["review_id"] / "run.json", row)
     async with net.client() as http:
-        slots = asyncio.Semaphore(1 if sequential else 2)
+        slots = asyncio.Semaphore(concurrency)
         async def chat(system, user, required):
             async with slots:
                 return await llm.chat_json(http, system, user, required, provider=provider)

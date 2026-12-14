@@ -6,6 +6,7 @@ from uuid import uuid4
 from app import config,llm,net,pipeline
 from app.stage_a_artifacts import stamp,now,write,digest,canonical
 from app.stage_a_roles import invoke
+from app.engines.paper import debate_plan
 from app.stage_a_schemas import Risk
 from .stage_a_series import read,telemetry,scripted,VERDICTS
 from . import stage_a_claims
@@ -16,6 +17,8 @@ async def ablate(folder,out,mode,threshold=.15,*,chat=None):
     r=read(folder/"run.json")
     if r["status"]!="successful":
         raise ValueError("A completed full-debate comparator is required")
+    if r["profile"] not in pipeline.SIX_CALL_PROFILES:
+        raise ValueError("This ablation requires a six-call debate without advisory reviews")
     roles={s:read(folder/(s+".json")) for s in ("panel","r1_bull","r1_bear","risk_manager")}
     snap=read(folder.parents[2]/"snapshots"/(r["snapshot_id"]+".json"))
     if digest(snap)!=r["snapshot_id"]:
@@ -25,7 +28,7 @@ async def ablate(folder,out,mode,threshold=.15,*,chat=None):
     primary_packet = read(folder.parents[1] / "review" / (r["review_id"]+".json"))
     base={**stamp(now()),"ablation_id":uuid4().hex,"source_batch_id":r["batch_id"],"source_run":r["review_id"],
           "primary_packet_hash":digest(primary_packet),
-          "snapshot_id":r["snapshot_id"],"mode":mode,"threshold":threshold,"metrics_version":"v1.0",
+          "snapshot_id":r["snapshot_id"],"mode":mode,"threshold":threshold,"metrics_version":r["metrics"].get("metrics_version", "v1.0"),
           "r1_opposing_novelty":n,"skip_r2":skip,"provider":r["provider"],"exact_model_id":r["exact_model_id"]}
     out.mkdir(parents=True,exist_ok=False)
     full=r["verdict"]
@@ -53,8 +56,11 @@ async def ablate(folder,out,mode,threshold=.15,*,chat=None):
                         "risk_manager",Risk,judge["system"].split(" Return structured atomic claims")[0]
                         +" Evaluate the two opening arguments. There is no second round.",question,
                         ("bull_case","bear_case","verdict","confidence","answer","trade_decision","risk_notes"),
-                        snap,r["profile"],checkpoint,temperature=r["temperature"])
+                        snap,r["profile"],checkpoint,temperature=r["temperature"], evidence=pipeline.llm_view(snap),
+                        financial=judge.get("financial"), require_lending=judge.get("require_lending"))
             winner=checked["trade_decision"]
+            if debate_plan(snap["technical"]["1d"], winner)["status"] == "unavailable":
+                winner = "reject"
             used=telemetry(roles)
             incremental=telemetry({"judge":roles["risk_manager"]})
         except Exception as exc:
@@ -66,16 +72,21 @@ async def ablate(folder,out,mode,threshold=.15,*,chat=None):
             "supported_rate_delta":None,"support_comparison":"awaiting independent human labels",
             "counterfactual_savings":{k:r["usage"][k]-used[k] if r["usage"][k] is not None and used[k] is not None else None
                                       for k in ("input_tokens","output_tokens")}}
-    packet=stage_a_claims.packet(checked,pipeline.llm_view(snap),r["snapshot_id"],
-                                 snap["stage_a"]["field_manifest"],base["utc_timestamp"])
-    write(out/"review.json",packet)
-    write(out/"labels.json",stage_a_claims.submission_template(packet))
+    if skip:
+        packet = stage_a_claims.packet(checked, pipeline.llm_view(snap), r["snapshot_id"],
+                                       snap["stage_a"]["field_manifest"], base["utc_timestamp"])
+        write(out / "review.json", packet)
+        write(out / "labels.json", stage_a_claims.submission_template(packet))
+    else:
+        result["support_comparison"] = "Identical output, reuse the primary review"
     write(out/"result.json",result)
     return result
 
 
 def compare(out,primary_packet,primary_audit,followup_audit):
     result=read(out/"result.json")
+    if not result["skip_r2"]:
+        raise ValueError("Identical output already uses the primary review")
     a,b=read(primary_audit),read(followup_audit)
     p=read(primary_packet)
     if digest(p)!=result["primary_packet_hash"] or any(h["kind"]!="import" or h["packet_hash"]!=digest(pkt)

@@ -19,7 +19,7 @@ def test_fact_values_collects_numbers_and_headline_figures():
 
 @pytest.mark.parametrize("text", [
     "ETH trades at $3,412.54.",
-    "ETH trades at $3,412, with RSI at 45.3.",
+    "ETH trades at $3,413, with RSI at 45.3.",
     "Price is roughly $3.4K and market cap $411.8B.",
     "TVL stands at 1.2 billion dollars.",
     "It fell 5.2% over the last 24h.",
@@ -28,7 +28,7 @@ def test_fact_values_collects_numbers_and_headline_figures():
     "RSI(14) is 45, below the 200-day average; MACD (12, 26, 9) is positive on SMA50.",
     "Price sits below the 20, 50, and 200-day simple moving averages.",   # a list of periods, from a live note
     "Below the 20 and 50-day averages, and the 20-, 50- or 200-day ones.",
-    "1. Price is $3,412\n2. RSI is 45.3",
+    "1. Price is $3,413\n2. RSI is 45.3",
     "As an ERC-20 token on an L2, Aave v3 is unaffected.",
     "Banks are committing $270 million to a stablecoin venture.",
     "No figures here at all.",
@@ -41,10 +41,10 @@ def test_grounded_text_passes(text):
     ("ETH trades at $3,500.", ["$3,500"]),
     ("ETH trades at about $3,400.", ["$3,400"]),             # trailing zeros are significant
     ("RSI is 85, which is overbought.", ["85"]),
-    ("Market cap is $500B and price $3,412.", ["$500B"]),
+    ("Market cap is $500B and price $3,413.", ["$500B"]),
     ("TVL is $1.2M.", ["$1.2M"]),                            # right digits, wrong scale
     ("The 24h change is -45.3%.", ["-45.3"]),                # 45.3 is a fact, but not a negative one
-    ("Range of $3,100-3,412.", ["$3,100"]),
+    ("Range of $3,100-3,413.", ["$3,100"]),
     ("Price target of $4,000 within 30 days.", ["$4,000"]),
     ("RSI is 85, 14 days after the peak.", ["85"]),          # a comma alone does not make a period list
     ("It fell to $3,500, 20 and 50 days ago.", ["$3,500"]),
@@ -55,8 +55,8 @@ def test_invented_numbers_are_caught(text, bad):
 
 
 def test_check_redacts_only_the_invented_figure():
-    text, bad = check("Price is $3,412 but could reach $9,999 soon.", VALUES)
-    assert text == "Price is $3,412 but could reach [unverified] soon."
+    text, bad = check("Price is $3,413 but could reach $9,999 soon.", VALUES)
+    assert text == "Price is $3,413 but could reach [unverified] soon."
     assert bad == ["$9,999"]
 
 
@@ -118,3 +118,18 @@ def test_metric_binding_checks_original_field_even_if_value_occurs_in_headline()
                "headlines": [{"title": "Daily RSI is 29"}]}
     assert check("Daily RSI is 29.", fact_values(missing), evidence=missing)[1] == ["29"]
     assert check("Daily RSI is 29.", fact_values(missing))[1] == []
+
+
+def test_decimal_boundary_sign_and_structural_numbers():
+    assert check("Price $3,412.", VALUES)[1] == ["$3,412"]
+    assert check("Price 3.41", [3.415])[1] == []
+    assert check("Price 3.41", [3.41501])[1] == ["3.41"]
+    assert check("SMA 20:−3.41, change=$-3.41", [3.41])[1] == ["−3.41", "$-3.41"]
+    marker = "[kalshi.rate@2026-11-11T09:42:00Z]"
+    assert check(marker, []) == (marker, [])
+    assert fact_values({"timestamp": 123, "as_of": "2026-11-11", "text": marker, "price": 5}) == [5]
+
+
+def test_lending_paths_survive_nested_gate():
+    evidence = {"lending": {"linked_cases": 5}}
+    assert gate({"rows": ["linked cases: 5"]}, [5], evidence=evidence, cited_paths=[])[1] == ["5"]

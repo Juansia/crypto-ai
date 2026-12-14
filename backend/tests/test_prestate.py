@@ -22,6 +22,43 @@ def rpc_result(result):
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
 
 
+async def test_usd_valuation_reads_parent_state_and_requires_usd_base(monkeypatch):
+    archive = prestate.Archive(None, URL)
+    base = 123
+    async def rpc(method, params):
+        if method == "eth_chainId":
+            return "0x1"
+        assert params[1] == hex(BLOCK - 1)
+        values = {"ADDRESSES_PROVIDER()": 11, "getPriceOracle()": 22, "BASE_CURRENCY()": base,
+                  "BASE_CURRENCY_UNIT()": 10**8, "getAssetPrice(address)": 2 * 10**8, "decimals()": 6}
+        for signature, value in values.items():
+            if params[0]["data"][2:10] == prestate.function_signature_to_4byte_selector(signature).hex():
+                return f"0x{value:064x}"
+        pytest.fail("Unexpected oracle call")
+    monkeypatch.setattr(archive, "_rpc", rpc)
+    event = {"kind": "repay", "block": BLOCK, "raw": 3_000_000, "token": TOKEN}
+    await archive.value_event(event)
+    assert "amount_usd" not in event
+    base = 0
+    await archive.value_event(event)
+    assert event["amount_usd"] == 6 and event["price_block"] == BLOCK - 1
+
+
+@pytest.mark.parametrize("status,prior_height,expected", [
+    ("legacy", BLOCK - 1, False), ("legacy", BLOCK, True), ("exact", BLOCK, False)])
+async def test_stale_default_depends_on_boundary_and_prior_activity(monkeypatch, status, prior_height, expected):
+    archive = prestate.Archive(None, "")
+    async def position(*args):
+        return {"pre_state": {}, "pre_state_status": status}
+    async def events(*args):
+        return [{"tx": "prior", "block": prior_height, "log": 0, "t": 5},
+                {"tx": TX, "block": BLOCK, "log": 1, "t": 6}]
+    monkeypatch.setattr(archive, "position", position)
+    monkeypatch.setattr(intent_study, "account_events", events)
+    obs = await intent_study.observe(None, {"block": BLOCK, "account": ACCOUNT, "tx_hash": TX}, archive)
+    assert obs["state_is_stale"] is expected
+
+
 def rpc_error(message, code=-32000):
     return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}})
 

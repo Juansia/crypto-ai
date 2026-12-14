@@ -141,7 +141,7 @@ def test_all_six_prompts(export, profile):
             assert "[kalshi.FIELD@TIMESTAMP]" in system
         return await rq.scripted_chat(system, user, required)
     async def debate():
-        return dict([e async for e in pipeline.run_debate(spy, snap, "seven days", profile=profile, paper_mode=True)])
+        return dict([e async for e in pipeline.run_debate(spy, snap, "seven days", profile=profile, paper_mode=True, legacy_replay=True)])
     note = asyncio.run(debate())["synthesis"]
     assert len(calls) == 6 and sum(c == ("argument",) for c in calls) == 4
     assert "[unverified]" not in note["risk_notes"] and kalshi.citations(note["risk_notes"], snap)

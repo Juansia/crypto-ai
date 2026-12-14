@@ -67,6 +67,21 @@ def test_kappa():
     assert agreement([("SAVINGS","SAVINGS")])["krippendorff_alpha_nominal"] == "undefined"
 
 
+def test_prepare_review_preserves_mixed_cohort_denominator(tmp_path, monkeypatch):
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path / "rounds")
+    pilot = tmp_path / "pilot"
+    for symbol, exact in [("ETH", 5), ("AAVE", 4)]:
+        _, cases, _ = sample(exact=exact)
+        cohort = entry.freeze(symbol, cases)
+        review.export(symbol, cohort, pilot / symbol / "review", STAMP)
+    out = tmp_path / "prepared"
+    totals = review.prepare_review(pilot, out)
+    assert totals == {"linked": 10, "exact": 9, "prepared": 10, "deferred": 0}
+    assert len(review.load(out / "ETH" / "argilla.json")["records"]) == 5
+    assert len(review.load(out / "AAVE" / "argilla.json")["records"]) == 5
+    assert review.prepare_review(pilot, out) == totals
+
+
 def test_argilla_import(tmp_path, monkeypatch):
     monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
     _, cases, _ = sample()
@@ -80,6 +95,7 @@ def test_argilla_import(tmp_path, monkeypatch):
     path = tmp_path/"answers.json"
     path.write_text(json.dumps({"argilla_records": records}))
     review.import_file(tmp_path, "A", path, "alice")
+    review.publish_status(tmp_path, tmp_path/"results")
     with pytest.raises(ValueError, match="different reviewer"):
         review.import_file(tmp_path, "B", path, "alice")
     with pytest.raises(ValueError, match="submitted intent"):
@@ -114,7 +130,7 @@ def test_external_review(tmp_path, monkeypatch):
         review.import_file(folder,role,file)
     with pytest.raises(ValueError):
         send("A","anne",[{**r,"label":"distress_liquidation","evidence_citation":"unexplained repayment"} for r in first])
-    send("A","anne",first)
+    send("A","anne",[dict(row, evidence_citation=None) for row in first])
     assert not annotation.evaluation(*state,path=db)["initial_labels"]
     with pytest.raises(ValueError):
         send("B","anne",first)
@@ -169,3 +185,191 @@ def test_eth_archive_reproduces_original():
         assert onchain.decode_position(a["before_output"])==b["before"]
         witness=b["stage_c_trace"]
         assert int(witness["after_atomic"])-int(witness["before_atomic"])==int(witness["receipt_delta_in_base_units"])
+
+
+@pytest.mark.parametrize("reason", ["reduce", "high", "liquidation"])
+def test_grid_retains_vetoes(reason):
+    market, cases, wallets = sample()
+    if reason == "reduce":
+        market["trade_decision"] = "reduce"
+    elif reason == "high":
+        wallets[0]["level"] = "high"
+    else:
+        cases[0]["provenance"]["trace"] = {"liquidations": [0]}
+    out = sensitivity(dict(policy_version="pilot_v1", market=market, cases=cases, wallets=wallets, snapshot_time=STAMP))
+    assert out["named_policies"]["pilot_v1"]["decision"] == "ENTER"
+    assert all(v["decision"] == "WAIT" and v["blocking_reasons"] for v in out["variants"])
+
+
+def test_exact_pairs_and_windows(tmp_path):
+    from experiments.stage_c_report import collect, summary
+    path = tmp_path / "observations/ETH/lending.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(dict(started=STAMP, data=dict(cases=[], discovered=7))), encoding="utf-8-sig")
+    empty = collect(tmp_path, tmp_path / "empty")
+    row = dict(key=("ethereum","account","tx"), symbol="ETH", window=("first","ETH"), discovered=2,
+               observed_at=STAMP, event_time=STAMP, usable=True, state_status="missing", failure_reason="rpc",
+               final=False, adjudicated=False, pair=("SAVINGS","REFINANCING"))
+    other = dict(row, key=("ethereum","account","other"), window=("first","AAVE"), symbol="AAVE")
+    assert not summary([row, other])["recurring_accounts"]
+    final = dict(row, window=("second","ETH"), state_status="exact", final=True,
+                 failure_reason=None, pair=("SAVINGS","SAVINGS"))
+    result = summary([row, other, final, *empty])
+    assert result["discovered"] == 13 and result["finalized_exact"] == 1
+    assert result["disagreements"] == 0 and result["linked"] == 2
+    assert len(result["recurring_accounts"]) == 1
+
+
+@pytest.mark.parametrize("minimum", [True, 1.5, 1.0])
+def test_strict_review_count(minimum):
+    with pytest.raises(ValueError):
+        entry.decision(*sample(), minimum_reviews=minimum)
+
+
+def test_case_identity_and_stale_labels(monkeypatch, tmp_path):
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
+    market, cases, wallets = sample()
+    cases[0]["account"] = "0xAbC"
+    cohort = entry.freeze("ETH", cases)
+    saved = entry.saved_inputs("ETH", cohort)[2]
+    assert saved["cases"][0]["account"] == "0xabc"
+    assert not any(c["review_final"] for c in entry.historical_cases("ETH", dict(saved, cohort=cohort)))
+    cases[1]["account"] = "0xabc"
+    with pytest.raises(ValueError, match="distinct"):
+        entry.freeze("ETH", cases)
+    assert any("distinct" in m for m in entry.decision(market, cases, wallets, "proposed_v1")["missing"])
+
+
+@pytest.mark.parametrize("risk", ["health", "insufficient", "before", "after"])
+def test_shared_safety_floor_with_partial_reviews(risk):
+    market, cases, wallets = sample(exact=1)
+    if risk == "health":
+        wallets[0]["details"] = {"health_factor": 1.09}
+    elif risk == "insufficient":
+        cases[0]["review_label"] = "INSUFFICIENT"
+    else:
+        cases[0]["provenance"]["trace"] = {risk + "_boundary": "at_threshold"}
+    result = sensitivity(dict(policy_version="pilot_v1", cases=cases, wallets=wallets, market=market, snapshot_time=STAMP))
+    gate = result["named_policies"]["proposed_v1"]
+    assert gate["missing_requirements"] and gate["blocking_reasons"]
+    assert all(v["decision"] == "WAIT" and v["blocking_reasons"] for v in result["variants"])
+    assert result["variants"][2]["coverage_ceiling"] == 84
+    assert not result["variants"][2]["threshold_reachable_by_coverage"]
+
+
+def test_dashboard_keeps_citation_separate(monkeypatch, tmp_path):
+    from app import main
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
+    _, cases, _ = sample()
+    cases[0]["provenance"]["trace"] = {"liquidations": [3]}
+    cohort = entry.freeze("ETH", cases)
+    view = main.intent_label_cases("A", "ETH", cohort)
+    body = main.Label(round_id=view["round_id"], label="DISTRESS_LIQUIDATION",
+                      evidence="Liquidation in this receipt", evidence_citation="liquidation_log_3")
+    main.intent_label_save("A", "0", body, "ETH", cohort)
+    saved = main.intent_label_cases("A", "ETH", cohort)["cases"][0]
+    assert saved["evidence"] == body.evidence and saved["evidence_citation"] == body.evidence_citation
+    body.evidence_citation = "liquidation_log_4"
+    with pytest.raises(main.HTTPException) as exc:
+        main.intent_label_save("A", "0", body, "ETH", cohort)
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_wallet_count_and_solana_errors(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app import entry_ethereum, entry_sol
+    _, cases, _ = sample()
+    monkeypatch.setattr(entry_ethereum, "wallet_risks", AsyncMock(return_value=[]))
+    with pytest.raises(ValueError, match="snapshot count"):
+        await entry.wallet_reads(None, None, "ETH", cases)
+    monkeypatch.setattr(entry_sol, "wallet_risk", AsyncMock(side_effect=ValueError()))
+    assert (await entry.wallet_reads(None, None, "SOL", cases))[0]["details"] == "ValueError"
+
+
+@pytest.mark.anyio
+async def test_freeze_errors_and_expired_wallet(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app import main
+    from experiments import stage_c_replay
+    market, cases, wallets = sample()
+    redis = SimpleNamespace(get=AsyncMock(return_value="[]"))
+    monkeypatch.setattr(main.app, "state", SimpleNamespace(redis=redis, http=None))
+    with pytest.raises(main.HTTPException) as exc:
+        await main.freeze_entry_cases("ETH", "a"*64)
+    assert exc.value.status_code == 400
+    monkeypatch.setattr(stage_c_replay, "reconstruct_cases", AsyncMock(side_effect=stage_c_replay.StreamError()))
+    with pytest.raises(main.HTTPException) as exc:
+        await main.freeze_entry_cases("ETH", "a"*64, reconstruct=True)
+    assert exc.value.status_code == 502
+    wallets[0]["chain_time"] = STAMP
+    monkeypatch.setattr(entry, "get_cases", AsyncMock(return_value={"cases": cases}))
+    monkeypatch.setattr(entry, "wallet_reads", AsyncMock(return_value=wallets))
+    async def debate(*args, **kwargs):
+        yield "synthesis", market
+    monkeypatch.setattr(main, "_analysis_events", debate)
+    response = await main.run_entry("ETH")
+    events = {s.splitlines()[0][7:]: json.loads(s.splitlines()[1][6:]) async for s in response.body_iterator}
+    assert events["result"]["freshness_warning"] == {"case_ids": ["0"], "debated_usable": 5, "decision_usable": 4}
+    assert events["result"]["decision"] == "WAIT"
+
+
+def test_null_initial_labels_and_profile_fallback(monkeypatch, tmp_path):
+    from experiments import stage_c_report, stage_c_policy_replay
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
+    market, cases, wallets = sample()
+    cohort = entry.freeze("ETH", cases)
+    review.export("ETH", cohort, tmp_path/"review", STAMP)
+    evaluate = annotation.evaluation
+
+    def no_labels(*args, **kwargs):
+        return dict(evaluate(*args, **kwargs), initial_labels=None)
+
+    monkeypatch.setattr(annotation, "evaluation", no_labels)
+    review.publish_status(tmp_path/"review", tmp_path/"new"/"status")
+    assert review.load(tmp_path/"new/status/agreement.json")["paired_label_count"] == 0
+
+    def write(relative, value):
+        path = tmp_path/relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+        return path
+
+    trace = write("replays/ETH/replay.json", dict(asset="ETH", trace_cohort=cohort, saved_at_utc=STAMP))
+    write("observations/ETH/lending.json", dict(started=STAMP, data=dict(cases=cases, discovered=5)))
+    write("observations/ETH/wallets.json", dict(data=wallets))
+    stage_c_report.report([(tmp_path, tmp_path/"replays")], tmp_path/"new"/"report")
+    assert review.load(tmp_path/"new/report/rq2.json")["results"]["Overall"]["paired_label_count"] == 0
+    write("review_materials/replay/ETH.json", dict(cases=cases, wallets=wallets, levels=market["levels"],
+                                                 market_verdict="approve", snapshot_time=STAMP))
+    incomplete = dict(status="ok", events=[["specialists", {"macro": {"stance": "bearish"}}]])
+    write("observations/ETH/economy.json", incomplete)
+    write("observations/ETH/trading_agents.json", dict(status="ok", events=[
+        ["specialists", {"macro": {"stance": "bullish"}}], ["synthesis", {"trade_decision": "approve"}]]))
+    output = tmp_path/"new/policy/packet.json"
+    stage_c_policy_replay.export(tmp_path, trace, "risk_v4", output)
+    exported = review.load(output)["market"]
+    assert exported["profile"] == "trading_agents"
+    assert exported["market_grade"]["inputs"]["stances"]["macro"] == "bullish"
+    write("observations/ETH/trading_agents.json", incomplete)
+    output = tmp_path/"new/policy/missing.json"
+    stage_c_policy_replay.export(tmp_path, trace, "risk_v4", output)
+    assert review.load(output)["market"]["market_grade"]["inputs"]["stances"]["macro"] is None
+
+
+def test_adjudication_preflight_rejects_partial_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(entry, "ROUND_DIR", tmp_path/"rounds")
+    _, cases, _ = sample()
+    cohort = entry.freeze("ETH", cases)
+    review.export("ETH", cohort, tmp_path, STAMP)
+    manifest, _, _ = review.inputs(tmp_path)
+    rows = [dict(case_id=cid, packet_hash=h, label="UNRESOLVED_RISK",
+                 adjudication_reason="Inconsistent position evidence", adjudicator="reviewer")
+            for cid, h in manifest["packets"].items()]
+    path = tmp_path/"adjudicate.json"
+    for field in ("adjudicator", "adjudication_reason"):
+        bad = [rows[0], {**rows[1], field: None}]
+        path.write_text(json.dumps(dict(cohort=cohort, cases=bad)))
+        with pytest.raises(ValueError, match=field):
+            review.main(["adjudicate", str(tmp_path), str(path), str(tmp_path/"out")])

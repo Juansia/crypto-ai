@@ -179,7 +179,7 @@ function History({ rows }) {
           <span className="w-36 text-ink-2 tabular-nums">{new Date(row.created_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}</span>
           <span className="min-w-0 flex-1">{row.question}</span>
           <Stance value={row.verdict} />
-          <span className="text-ink-2 tabular-nums">{row.masked_passages != null && `${row.masked_passages} passages masked · `}{row.ungrounded} figures removed in final checks · {(row.latency_ms / 1000).toFixed(1)}s</span>
+          <span className="text-ink-2 tabular-nums">{row.masked_passages != null && `${row.masked_passages} passages masked · `}{row.audit_removed_figures != null && `${row.audit_removed_figures} figures removed · `}{row.ungrounded} verification flags · {(row.latency_ms / 1000).toFixed(1)}s</span>
         </li>
       ))}
     </ul>

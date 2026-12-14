@@ -48,3 +48,13 @@ def test_semantic_audit_includes_new_roles():
                           report={"risk_review": review}))
     assert set(packet["passages"]) == {"research.thesis", "manager.reconsider_if",
                                       "review.neutral.warning", "citation.risk_manager.0"}
+
+
+def test_multiple_financial_errors_and_conditional_boundary():
+    fields = {**FIELDS, "technical.1d.sma_50": 2000, "technical.1d.sma_200": 2200}
+    sentence = "If momentum improves, daily price remains below SMA50 and daily SMA200 sits at $12."
+    assert len(screen(sentence, fields, fields)[1]) == 2
+    assert screen("We should check daily entry is $12.", fields, fields)[1]
+    assert screen("24h change fell by 5.2%.", fields, fields)[1]
+    fields["market.change_24h_pct"] = 0.001
+    assert screen("24h change fell by 0.00%.", fields, fields)[1]

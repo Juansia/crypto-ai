@@ -5,6 +5,7 @@ import { fetchLabelCases, reviewHome, reviewScope, saveLabel, submitLabels } fro
 export default function LabelPage({ reviewer }) {
   const [round, setRound] = useState(null);
   const [index, setIndex] = useState(0);
+  const [citation, setCitation] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -24,7 +25,10 @@ export default function LabelPage({ reviewer }) {
   const current = cases?.[index];
   const editable = round && !round.legacy && !round.submitted_at;
   const done = cases?.filter((item) => item.label).length ?? 0;
-  useEffect(() => setNote(current?.evidence ?? ""), [current?.id]);
+  useEffect(() => {
+    setNote(current?.evidence ?? "");
+    setCitation(current?.evidence_citation ?? "");
+  }, [current?.id, current?.evidence, current?.evidence_citation]);
 
   async function choose(label) {
     if (saving || !editable) return;
@@ -32,8 +36,9 @@ export default function LabelPage({ reviewer }) {
     setError(null);
     const evidence = label ? note.trim() : "";
     try {
-      await saveLabel(reviewer, round.round_id, current.id, label, evidence);
-      const updated = cases.map((item, i) => (i === index ? { ...item, label, evidence } : item));
+      const evidence_citation = label === "DISTRESS_LIQUIDATION" ? citation : null;
+      await saveLabel(reviewer, round.round_id, current.id, label, evidence, evidence_citation);
+      const updated = cases.map((item, i) => (i === index ? { ...item, label, evidence, evidence_citation } : item));
       setRound({ ...round, cases: updated });
       if (label) {
         const next = updated.findIndex((item, i) => i > index && !item.label);
@@ -112,15 +117,25 @@ export default function LabelPage({ reviewer }) {
 
           {editable ? (
             <>
-              <label htmlFor="evidence" className="mt-5 block text-sm font-bold">Reason or exact evidence citation for distress</label>
+              <label htmlFor="evidence" className="mt-5 block text-sm font-bold">Reason for this label</label>
               <input id="evidence" value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} className="mt-1 w-full rounded-md border border-rule bg-surface px-4 py-2 text-sm" />
+              {round.classes.includes("DISTRESS_LIQUIDATION") && (
+                <label className="mt-3 block text-sm font-bold">
+                  Distress evidence citation
+                  <select className="mt-1 block w-full rounded-md border border-rule bg-surface p-2"
+                    value={citation} onChange={(event) => setCitation(event.target.value)} disabled={saving}>
+                    <option value="">{current.entry_case?.distress_citations?.length ? "Select for a distress label" : "No verified distress evidence"}</option>
+                    {current.entry_case?.distress_citations?.map((id) => <option key={id}>{id}</option>)}
+                  </select>
+                </label>
+              )}
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {round.classes.map((key) => (
                   <button
                     key={key}
                     type="button"
                     aria-pressed={current.label === key}
-                    disabled={saving}
+                    disabled={saving || (key === "DISTRESS_LIQUIDATION" && !citation) || (key === "UNRESOLVED_RISK" && !note.trim())}
                     onClick={() => choose(key)}
                     className={`rounded-md border px-4 py-3 text-left disabled:opacity-50 ${current.label === key ? "border-ink bg-ink text-surface" : "border-rule bg-surface hover:border-ink"}`}
                   >
@@ -135,6 +150,7 @@ export default function LabelPage({ reviewer }) {
             <div className="mt-5">
               <h2 className="text-sm font-bold">{round.legacy ? "Legacy draft label" : "Submitted label"}</h2>
               <p>{current.label ? labelName(current.label) : "No label recorded"}</p>
+              {current.evidence_citation && current.evidence_citation !== current.evidence && <p>Citation · {current.evidence_citation}</p>}
               {current.evidence && <p className="text-sm text-ink-2">{current.evidence}</p>}
             </div>
           )}

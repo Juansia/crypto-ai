@@ -172,7 +172,7 @@ def import_submission(reviewer, identity, reviews, cases, classes, source, *, pa
         _save(db, state)
 
 
-def save_label(reviewer, round_id, case_id, label, evidence, cases, classes, source=None, *, path=None):
+def save_label(reviewer, round_id, case_id, label, evidence, cases, classes, source=None, *, path=None, evidence_citation=None):
     _reviewer(reviewer)
     fingerprint = _fingerprint(cases, classes, source)
     with _database(path, write=True) as db:
@@ -183,10 +183,14 @@ def save_label(reviewer, round_id, case_id, label, evidence, cases, classes, sou
         if reviewer in state["submitted"]:
             raise RoundConflict("This reviewer's submission is frozen.")
         if label:
-            _validate_citation(state, case_id, label, evidence.strip())
+            if label == "UNRESOLVED_RISK" and not evidence.strip():
+                raise ValueError("Describe the evidence supporting unresolved risk")
+            # Older clients supplied the exact ID in the reason field.
+            citation = (evidence if evidence_citation is None else evidence_citation).strip()
+            _validate_citation(state, case_id, label, citation)
             state["labels"][reviewer][case_id] = {"label": label, "evidence": evidence}
             if label == "DISTRESS_LIQUIDATION":
-                state["labels"][reviewer][case_id]["evidence_citation"] = evidence.strip()
+                state["labels"][reviewer][case_id]["evidence_citation"] = citation
         else:
             state["labels"][reviewer].pop(case_id, None)
         _save(db, state)

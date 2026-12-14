@@ -48,7 +48,7 @@ async def test_all_live_roles_receive_scope(mode):
         prompts.append(system)
         return await stub_chat(system, user, required)
 
-    options = {} if mode == "single" else {"profile": "economy"}
+    options = {} if mode == "single" else {"profile": "economy", "legacy_replay": True}
     events = [e async for e in main.MODES[mode](record, payload, "ETH outlook?", scope_symbol="ETH", **options)]
     assert events[-1][0] == "synthesis"
     assert len(prompts) == (2 if mode == "single" else 6)

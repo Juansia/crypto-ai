@@ -27,7 +27,7 @@ async def measure(note, profile, tokenizer):
                 tokens += len(tokenizer.encode(text, add_special_tokens=False).ids)
         return next(replies)
 
-    async for _ in pipeline.run_debate(replay, json.loads(note["facts"]), note["question"], profile=profile):
+    async for _ in pipeline.run_debate(replay, json.loads(note["facts"]), note["question"], profile=profile, legacy_replay=True):
         pass
     return calls, characters, tokens
 

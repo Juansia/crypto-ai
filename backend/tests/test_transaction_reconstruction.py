@@ -14,7 +14,7 @@ def word(n):
 def test_unwrap_can_use_direct_counterparty_only():
     logs = [dict(address="asset", data=word(n), topics=[replay.TRANSFER, word(a), word(b)])
             for a, b, n in [(2, 1, 3), (3, 4, 100)]]
-    logs.append(dict(address="asset", topics=[word(9), word(1)]))
+    logs.append(dict(address="asset", topics=[next(iter(replay.WRAP_EVENTS)), word(1)]))
     assert replay.selected_wallet_log(logs, "asset", {word(1)}) == (word(2), -3)
 
 
@@ -33,7 +33,7 @@ def test_layout_requires_matching_runtime(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mode", ["normal", "fallback", "wrong_order", "wrong_delta", "unrelated"])
+@pytest.mark.parametrize("mode", ["normal", "fallback", "numbered", "ignored", "liquidation", "wrong_order", "wrong_delta", "unrelated"])
 async def test_indexed_replay(monkeypatch, mode):
     asset, account = "0x" + "11"*20, "0x" + "22"*20
     row = dict(account=account, asset_contract=asset, tx_hash=word(8), block=20, network="ethereum")
@@ -42,6 +42,10 @@ async def test_indexed_replay(monkeypatch, mode):
                  topics=[next(iter(onchain.EVENTS)), onchain._topic(asset), owner]),
             dict(address=asset, data=word(9), topics=[replay.TRANSFER, word(4), word(5)]),
             dict(address=asset, data=word(2), topics=[replay.TRANSFER, word(4), owner])]
+    if mode == "liquidation":
+        logs[-1]["topics"] = [replay.TRANSFER, word(6), word(10)]
+        logs[0].update(topics=[replay.LIQUIDATION.upper(), word(7), onchain._topic(asset), owner],
+                       data=word(2) + word(3)[2:] + word(10)[2:] + word(0)[2:])
     if mode == "unrelated":
         logs.pop()
     async def rpc(client, url, method, params):
@@ -58,15 +62,26 @@ async def test_indexed_replay(monkeypatch, mode):
         if method == "eth_callMany":
             if mode == "fallback":
                 raise replay.StreamError("unsupported")
-            return [[{"value": v} for v in pair(params[1]["transactionIndex"])]]
+            return [[{"value": v} for v in pair(1 if mode == "ignored" else min(1, params[1]["transactionIndex"]))]]
+        if method == "eth_call":
+            if mode == "numbered" and params[1] != "0x14":
+                raise replay.StreamError("Unsupported object selector")
+            return pair(1)[int(params[0]["to"] == asset)]
         assert method == "debug_traceCall"
+        if mode == "ignored":
+            return {"output": pair(1)[int(params[0]["to"] == asset)]}
+        if int(params[2]["txIndex"], 16) > 0:
+            raise replay.StreamError("Transaction index out of range")
         return {"output": pair(int(params[2]["txIndex"], 16))[int(params[0]["to"] == asset)]}
     monkeypatch.setattr(replay, "read_rpc", rpc)
-    if mode in ("wrong_order", "wrong_delta", "unrelated"):
+    if mode in ("ignored", "wrong_order", "wrong_delta", "unrelated"):
         with pytest.raises(replay.StreamError):
             await replay.trace_case(None, None, row)
         return
     trace = await replay.trace_case(None, None, row)
+    if mode == "liquidation":
+        assert trace["liquidations"] == [3]
+    assert trace["after_method"] == "eth_call"
     assert trace["method"] == ("debug_traceCall" if mode == "fallback" else "eth_callMany")
     assert trace["before_boundary"] == "below_threshold" and trace["after_boundary"] == "at_threshold"
     assert trace["stage_c_trace"]["receipt_delta_in_base_units"] == "2"
@@ -100,3 +115,12 @@ def test_solana_order_and_vault_delta():
     row["target_events"][0]["obligation"] = "B"
     with pytest.raises(replay.StreamError):
         replay.solana_evidence(row, block, tx, match)
+
+
+def test_unknown_topic_does_not_mask_transfer():
+    logs = [dict(address="asset", data=word(3), topics=[replay.TRANSFER, word(2), word(10).upper()]),
+            dict(address="asset", topics=[word(9), word(10)])]
+    assert replay.selected_wallet_log(logs, "asset", {word(10)}) == (word(10), 3)
+    logs[0]["topics"].pop()
+    with pytest.raises(replay.StreamError, match="Malformed"):
+        replay.selected_wallet_log(logs, "asset", {word(10)})

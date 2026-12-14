@@ -21,6 +21,8 @@ import csv
 import hashlib
 import json
 import random
+import sqlite3
+from contextlib import contextmanager
 import sys
 import tempfile
 from collections import Counter
@@ -45,23 +47,37 @@ SPLIT = (("train", 1, 8), ("validation", 9, 10), ("test", 11, 12))  # months of 
 WINDOW_BLOCKS = 51_000   # a little over seven days of 12-second blocks; `sequence.split` cuts by time
 # LiquidationCall(collateralAsset, debtAsset, user, debtToCover, ...): the liquidated account is the fourth topic.
 LIQUIDATION = "0xe413a321e8681d831f4dbccbca790d2952b56f977908e45be37335533e005286"
+PERMUTATIONS = 30
 RESAMPLES = 2000
 
 
 async def account_events(http, account: str, block: int) -> list[dict]:
     """The account's pool events in the window that ends with `block`, oldest first."""
-    span = {"address": list(onchain.POOLS), "fromBlock": hex(block - WINDOW_BLOCKS), "toBlock": hex(block)}
+    logs = []
+    timestamps = {}
     who = onchain._topic(account)
-    own, forced = await asyncio.gather(
-        onchain._rpc(http, "eth_getLogs", [{**span, "topics": [list(onchain.EVENTS), None, who]}]),
-        onchain._rpc(http, "eth_getLogs", [{**span, "topics": [LIQUIDATION, None, None, who]}]))
+    for first in range(max(0, block - WINDOW_BLOCKS), block + 1, 1000):
+        span = {"address": list(onchain.POOLS), "fromBlock": hex(first), "toBlock": hex(min(first + 999, block))}
+        own, forced = await asyncio.gather(
+            onchain._rpc(http, "eth_getLogs", [{**span, "topics": [list(onchain.EVENTS), None, who]}]),
+            onchain._rpc(http, "eth_getLogs", [{**span, "topics": [LIQUIDATION, None, None, who]}]))
+        logs.extend(own + forced)
     events = []
-    for log in own + forced:
-        kind, word = onchain.EVENTS.get(log["topics"][0], ("liquidated", 0))
+    for log in logs:
+        height = log["blockNumber"]
+        stamp = log.get("blockTimestamp") or timestamps.get(height)
+        if stamp is None:
+            header = await onchain._rpc(http, "eth_getBlockByNumber", [height, False])
+            stamp = header.get("timestamp") if isinstance(header, dict) else None
+            if not stamp:
+                raise onchain.ChainError(f"Missing timestamp for block {height}")
+            timestamps[height] = stamp
+        kind, word = onchain.EVENTS.get(log["topics"][0], ("liquidated", 1))
         data = log["data"][2:]
         events.append({"block": int(log["blockNumber"], 16), "log": int(log["logIndex"], 16),
-                       "t": int(log["blockTimestamp"], 16), "tx": log["transactionHash"], "kind": kind,
+                       "t": int(stamp, 16), "tx": log["transactionHash"], "kind": kind,
                        "platform": onchain.POOLS[log["address"].lower()], "token": "0x" + log["topics"][1][-40:],
+                       **({"amount_basis": "collateral"} if kind == "liquidated" else {}),
                        "raw": int(data[word * 64:(word + 1) * 64], 16)})
     return sorted(events, key=lambda event: (event["block"], event["log"]))
 
@@ -77,7 +93,8 @@ async def observe(http, case: dict, archive: prestate.Archive | None = None) -> 
     else:
         state = prestate.unavailable("Target pool events are unavailable at the sampled block")
     return {**case, "t": target[0]["t"] if target else None, "target": target, "history": history,
-            **state, "state_is_stale": False}
+            "state_is_stale": prestate.status(state) == prestate.LEGACY and any(
+                e["block"] == block for tx in history for e in tx), **state}
 
 
 async def collect(refresh_pre_state: bool = False):
@@ -99,7 +116,11 @@ async def collect(refresh_pre_state: bool = False):
             existing = done.get(case_id)
             if not refresh_pre_state and existing is None:
                 try:
-                    done[case_id] = await observe(http, case, archive)
+                    observation = await observe(http, case, archive)
+                    for transaction in [*observation["history"], observation["target"]]:
+                        for event in transaction:
+                            await archive.value_event(event)
+                    done[case_id] = observation
                     changed = True
                 except (onchain.ChainError, httpx.HTTPError) as error:
                     failed.append(f"{case_id}: {error!r}"[:200])   # unavailable, which is not an empty history
@@ -108,7 +129,7 @@ async def collect(refresh_pre_state: bool = False):
             elif refresh_pre_state and existing and existing["target"] and prestate.status(existing) != prestate.EXACT:
                 state = await archive.position(existing["account"], existing["tx_hash"], int(existing["block"]))
                 if prestate.status(state) == prestate.EXACT:
-                    updated = {**existing, **state, "state_is_stale": False}
+                    updated = {**existing, "state_is_stale": False, **state}
                     updated["legacy_pre_state"] = existing.get("pre_state")
                     updated["legacy_state_is_stale"] = existing.get("state_is_stale", False)
                     done[case_id] = updated
@@ -164,7 +185,11 @@ def choose(pairs: list[tuple[str, str, str]], taken: set[str], count: int,
     The order is the SHA-256 of a salt plus the transaction and account, so the choice cannot follow what
     the cases look like and anyone can reproduce it.
     """
-    fresh = {(tx, account): (tx, account, kind) for tx, account, kind in pairs if tx not in taken}
+    # Assign a multi-operation pair by seeded rank, independently of log order.
+    fresh = {}
+    for tx, account, kind in sorted(set(pairs), key=lambda p: hashlib.sha256((salt + "|".join(p)).encode()).digest()):
+        if tx not in taken:
+            fresh.setdefault((tx, account), (tx, account, kind))
     ranked = sorted(fresh.values(), key=lambda p: hashlib.sha256((salt + p[0] + p[1]).encode()).hexdigest())
     return ranked[:count]
 
@@ -238,7 +263,13 @@ async def sample_scoped(per_stratum: int):
                         pairs[kind].append((log["transactionHash"], account, kind))
                         blocks[log["transactionHash"], account] = int(log["blockNumber"], 16)
             counts = {}
-            for kind in SCOPE:   # a fixed order; a transaction taken for one operation is not taken again
+            # Allocate each transaction to one eligible stratum before drawing quotas.
+            assigned = {}
+            for candidate in sorted((p for group in pairs.values() for p in group),
+                                    key=lambda p: hashlib.sha256((SCOPED_SALT + "|".join(p)).encode()).digest()):
+                assigned.setdefault(candidate[0], candidate[2])
+            for kind in SCOPE:
+                pairs[kind] = [p for p in pairs[kind] if assigned[p[0]] == kind]
                 picked = choose(pairs[kind], taken, per_stratum, SCOPED_SALT)
                 for number, (tx, account, _) in enumerate(picked, 1):
                     added.append({"id": f"S{month:02d}{kind[0]}{number:02d}_{account}", "cohort": CONFIRMATORY, "tx_hash": tx,
@@ -256,6 +287,8 @@ def _describe(events: list[dict], tokens: dict) -> str:
     for event in events:
         meta = tokens.get(event["token"])
         amount = f"{event['raw'] / 10 ** meta['decimals']:,.4f} {meta['symbol']}" if meta else f"{event['raw']} of {event['token']}"
+        if event["kind"] == "liquidated" and event.get("amount_basis") != "collateral":
+            amount = f"{meta['symbol'] if meta else event['token']} collateral (legacy amount unavailable)"
         parts.append(f"{event['kind']} {amount} ({event['platform']})")
     return "; ".join(parts)
 
@@ -311,9 +344,20 @@ def annotation_start():
     print(json.dumps(result, indent=1))
 
 
+def csv_exclusion(o):
+    if prestate.status(o) == prestate.EXACT and "legacy_pre_state" not in o:
+        return "Exact-only observation has no original previous-block evidence"
+    if any(e["kind"] == "liquidated" and e.get("amount_basis") != "collateral"
+           for tx in [o["target"], *o["history"]] for e in tx):
+        return "Archived liquidation amount requires source verification and fresh review"
+    return None
+
+
 def csv_evidence(o: dict) -> dict:
     """Use the original evidence for the CSV-based annotation and evaluation commands."""
     if "legacy_pre_state" not in o:
+        if prestate.status(o) == prestate.EXACT:
+            raise ValueError(f"{o['id']} has no legacy evidence for CSV review. Use the frozen annotation round.")
         return o
     original = o["legacy_pre_state"]
     return {**o, "pre_state": original, "state_is_stale": o["legacy_state_is_stale"],
@@ -324,21 +368,38 @@ def sheet():
     """A label sheet per reviewer. Existing rows are never rewritten (they may hold labels); new cases are appended."""
     stored = json.loads(OBSERVATIONS.read_text())
     RESULTS.mkdir(exist_ok=True)
+    packets = [case_packet(csv_evidence(o), stored["tokens"]) for o in stored["observations"]
+               if o["target"] and not csv_exclusion(o)]
     for reviewer in REVIEWERS:
         path = RESULTS / f"intent_labels_{reviewer}.csv"
-        listed = {row[0] for row in csv.reader(path.open(encoding="utf-8-sig")) if row} if path.exists() else set()
-        with path.open("a", newline="", encoding="utf-8") as file:
-            writer = csv.writer(file)
-            if not listed:
-                writer.writerow(["id", "cohort", "time_utc", "transaction", "account", "target_transaction",
-                                 "state_before (boundary stated in each row)", "state_is_stale", "history (oldest first)",
-                                 f"label ({' / '.join(CLASSES)})", "evidence"])
-            for o in stored["observations"]:
-                if not o["target"] or o["id"] in listed:
-                    continue
-                packet = case_packet(csv_evidence(o), stored["tokens"])
-                writer.writerow([packet[key] for key in SHEET[:9]] + ["", ""])
-        print(f"{path}: {len(listed)} rows kept, new cases appended")
+        with _sheet_lock(path):
+            _append_packets(path, packets)
+
+
+@contextmanager
+def _sheet_lock(path):
+    # A process-safe lock shared by append and read/modify/replace operations.
+    db = sqlite3.connect(path.with_suffix(".lock.sqlite3"), timeout=30)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        yield
+    finally:
+        db.close()
+
+
+def _append_packets(path, packets):
+    listed = {row[0] for row in csv.reader(path.open(encoding="utf-8-sig")) if row} if path.exists() else set()
+    with path.open("a", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        if not listed:
+            writer.writerow(["id", "cohort", "time_utc", "transaction", "account", "target_transaction",
+                             "state_before (boundary stated in each row)", "state_is_stale", "history (oldest first)",
+                             f"label ({' / '.join(CLASSES)})", "evidence"])
+        for packet in packets:
+            if packet["id"] in listed:
+                continue
+            writer.writerow([packet[key] for key in SHEET[:9]] + ["", ""])
+    print(f"{path}: {len(listed)} rows kept, new cases appended")
 
 
 def read_labels() -> dict[str, dict[str, str]]:
@@ -359,7 +420,12 @@ def label_cases(reviewer: str) -> list[dict]:
     """One reviewer's confirmatory cases as the labelling page shows them. Only that reviewer's own labels."""
     path = RESULTS / f"intent_labels_{reviewer}.csv"
     rows = list(csv.reader(path.open(encoding="utf-8-sig")))[1:] if path.exists() else []
-    return [dict(zip(SHEET, row + [""] * (len(SHEET) - len(row)))) for row in rows if len(row) > 1 and row[1] == CONFIRMATORY]
+    excluded = set()
+    if OBSERVATIONS.exists():
+        stored = json.loads(OBSERVATIONS.read_text())
+        excluded = {o["id"] for o in stored["observations"] if csv_exclusion(o)}
+    return [dict(zip(SHEET, row + [""] * (len(SHEET) - len(row)))) for row in rows
+            if len(row) > 1 and row[1] == CONFIRMATORY and row[0] not in excluded]
 
 
 def save_label(reviewer: str, case_id: str, label: str, evidence: str) -> None:
@@ -367,14 +433,27 @@ def save_label(reviewer: str, case_id: str, label: str, evidence: str) -> None:
     if reviewer not in REVIEWERS or label not in CLASSES + ("",):
         raise ValueError("unknown reviewer or label")
     path = RESULTS / f"intent_labels_{reviewer}.csv"
-    rows = list(csv.reader(path.open(encoding="utf-8-sig")))
+    with _sheet_lock(path):
+        _save_sheet_row(path, case_id, label, evidence)
+
+
+def _save_sheet_row(path, case_id, label, evidence):
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        rows = list(csv.reader(source))
     row = next((row for row in rows[1:] if row and row[0] == case_id), None)
     if row is None:
         raise KeyError(case_id)
     row += [""] * (len(SHEET) - len(row))
     row[9], row[10] = label, evidence
-    with path.open("w", newline="", encoding="utf-8") as file:
-        csv.writer(file).writerows(rows)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", newline="", encoding="utf-8") as file:
+        temporary = Path(file.name)
+        try:
+            csv.writer(file).writerows(rows)
+            file.close()
+            temporary.replace(path)
+        finally:
+            file.close()
+            temporary.unlink(missing_ok=True)
 
 
 def reference(labels: dict) -> dict[str, str]:
@@ -391,29 +470,36 @@ def kappa(first: list[str], second: list[str]) -> float | None:
 
 
 def macro_f1(truth: list[str], predicted: list[str]) -> float:
-    """F1 averaged over the classes that occur in the reference or the predictions, each weighted equally."""
+    """F1 averaged over classes represented in this reference sample."""
     scores = []
     for label in CLASSES:
         hit = sum(t == p == label for t, p in zip(truth, predicted))
         claimed, actual = predicted.count(label), truth.count(label)
-        if claimed or actual:
+        if actual:
             scores.append(2 * hit / (claimed + actual))
     return sum(scores) / len(scores)
 
 
-def fit(rows: list[list[float]], labels: list[str], l2: float = 1.0, steps: int = 400, rate: float = 0.5):
+def fit(rows: list[list[float]], labels: list[str], l2: float = 1.0, steps: int = 400, rate: float = 0.5, balanced: bool = False):
     """A regularised multinomial logistic regression. Returns a function from rows to predicted labels."""
     x = np.array(rows, dtype=float)
     mean, spread = x.mean(axis=0), x.std(axis=0)
-    spread[spread == 0] = 1.0
+    # A scale floor preserves binary and rare log-count magnitudes.
+    spread = np.maximum(spread, 1.0)
     x = np.hstack([(x - mean) / spread, np.ones((len(x), 1))])
     y = np.eye(len(CLASSES))[[CLASSES.index(label) for label in labels]]
+    sample_weights = np.ones(len(labels))
+    if balanced:
+        counts = Counter(labels)
+        sample_weights = np.array([len(labels) / (len(counts) * counts[label]) for label in labels])
     weights = np.zeros((x.shape[1], len(CLASSES)))
     for _ in range(steps):
         scores = x @ weights
         p = np.exp(scores - scores.max(axis=1, keepdims=True))
         p /= p.sum(axis=1, keepdims=True)
-        weights -= rate * (x.T @ (p - y) / len(x) + l2 * weights / len(x))
+        gradient = x.T @ ((p - y) * sample_weights[:, None])
+        gradient[:-1] += l2 * weights[:-1]
+        weights -= rate * gradient / len(x)
 
     def predict(new_rows: list[list[float]]) -> list[str]:
         z = np.hstack([(np.array(new_rows, dtype=float) - mean) / spread, np.ones((len(new_rows), 1))])
@@ -456,26 +542,82 @@ GROUPS = {
 }
 
 
-def _test_scores(test: list[dict], labels: dict[str, str], predictions: dict[str, list[str]],
-                 groups: dict | None) -> dict:
-    """Score fixed predictions on one test population, clustering address variants together."""
+def permutation_gain(accounts, truth, ordered, controls):
+    """Mean paired gain with a joint bootstrap over account clusters and permutation seeds."""
+    reference = np.asarray(truth)
+    predictions = np.asarray([ordered, *controls])
+    _, account_index = np.unique(accounts, return_inverse=True)
+    n = int(account_index.max()) + 1
+    rng = np.random.default_rng(0)
+    weights = rng.multinomial(n, np.full(n, 1 / n), size=RESAMPLES)[:, account_index]
+    total = np.zeros((RESAMPLES, len(predictions)))
+    supported = np.zeros(RESAMPLES)
+    for label in sorted(set(truth)):
+        actual = reference == label
+        predicted = predictions == label
+        support = weights @ actual
+        denominator = support[:, None] + weights @ predicted.T
+        hits = weights @ (predicted & actual).T
+        total += np.divide(2 * hits, denominator, out=np.zeros_like(total),
+                           where=(support[:, None] > 0) & (denominator > 0))
+        supported += support > 0
+    scores = total / supported[:, None]
+    seed_counts = rng.multinomial(len(controls), np.full(len(controls), 1 / len(controls)), size=RESAMPLES)
+    differences = scores[:, 0] - (scores[:, 1:] * seed_counts).sum(axis=1) / len(controls)
+    ordered_score = macro_f1(truth, ordered)
+    gains = [ordered_score - macro_f1(truth, row) for row in controls]
+    return {"cases": len(truth), "difference": float(np.mean(gains)), "interval_95": np.quantile(
+                differences, [0.025, 0.975]).tolist(), "seed_differences": gains}
+
+
+def _test_scores(test, labels, predictions, groups, runs):
     truth = [labels[o["id"]] for o in test]
     accounts = [o["account"].lower() for o in test]
+    samples = {model: runs.get(model, [row]) for model, row in predictions.items()}
+
+    def gain(model, baseline, indices):
+        if not indices:
+            return {"cases": 0, "difference": None, "interval_95": None}
+        ref = [truth[i] for i in indices]
+        owners = [accounts[i] for i in indices]
+        ours = [predictions[model][i] for i in indices]
+        if baseline in runs:
+            controls = [[row[i] for i in indices] for row in runs[baseline]]
+            return permutation_gain(owners, ref, ours, controls)
+        base = [predictions[baseline][i] for i in indices]
+        return {"cases": len(indices), "difference": macro_f1(ref, ours) - macro_f1(ref, base),
+                "interval_95": bootstrap(owners, ref, ours, base)}
+
     by_group = {}
     for name, group_of in (groups or {}).items():
         sides = [group_of(o) for o in test]
-        by_group[name] = {side: {"cases": sides.count(side),
-                                 "correct": {model: sum(p == t for p, t, s in zip(predicted, truth, sides) if s == side)
-                                             for model, predicted in predictions.items()}}
-                          for side in sorted(set(sides))}
+        by_group[name] = {}
+        for side in sorted(set(sides)):
+            ix = [i for i, value in enumerate(sides) if value == side]
+            correct = {model: sum(sum(row[i] == truth[i] for i in ix) for row in rows) / len(rows)
+                       for model, rows in samples.items()}
+            by_group[name][side] = {"cases": len(ix), "correct": correct}
+
+    focal = {}
+    for label in ("LEVERAGING", "DELEVERAGING"):
+        actual = truth.count(label)
+        focal[label] = {"support": actual, "f1": {
+            model: float(np.mean([2 * sum(p == t == label for p, t in zip(row, truth)) /
+                                  (actual + row.count(label)) for row in rows])) if actual else None
+            for model, rows in samples.items()}}
+    all_cases = range(len(test))
     return {
-        "test": len(test), "test_accounts": len(set(accounts)),
-        "macro_f1": {model: macro_f1(truth, predicted) for model, predicted in predictions.items()},
-        "accuracy": {model: sum(p == t for p, t in zip(predicted, truth)) / len(truth) for model, predicted in predictions.items()},
-        "history_gain": {"difference": macro_f1(truth, predictions["M3"]) - macro_f1(truth, predictions["M2"]),
-                         "interval_95": bootstrap(accounts, truth, predictions["M3"], predictions["M2"])},
-        "order_gain": {"difference": macro_f1(truth, predictions["M4"]) - macro_f1(truth, predictions["SHUFFLED"]),
-                       "interval_95": bootstrap(accounts, truth, predictions["M4"], predictions["SHUFFLED"])},
+        "test": len(test), "test_accounts": len(set(accounts)), "per_class": focal,
+        "macro_f1": {model: float(np.mean([macro_f1(truth, row) for row in rows])) for model, rows in samples.items()},
+        "accuracy": {model: sum(sum(t == p for t, p in zip(truth, row)) for row in rows) /
+                     (len(truth) * len(rows)) for model, rows in samples.items()},
+        "history_gain": gain("M3", "M2", all_cases),
+        "order_gain": gain("M4", "SHUFFLED", all_cases),
+        "state_gain": gain("M2", "M1", all_cases),
+        "ordered_slots_gain": gain("M4", "M3", all_cases),
+        "history_model_vs_rules": gain("M3", "RULES", all_cases),
+        "earlier_order_gain": gain("M4", "LATEST_FIXED", [i for i, o in enumerate(test) if len(o["history"]) >= 3]),
+        "order_gain_two_or_more": gain("M4", "SHUFFLED", [i for i, o in enumerate(test) if len(o["history"]) >= 2]),
         "by_group": by_group,
     }
 
@@ -485,8 +627,56 @@ def _split_record(observation: dict) -> dict:
             "transaction": observation["tx_hash"].lower()}
 
 
+def rule_prediction(observation):
+    """Apply the borrow rules using only events visible by the end of the target transaction."""
+    from app.engines import intent
+
+    target = observation["target"]
+
+    def events_for(rows):
+        return [{"t": e["t"], "tx": e.get("tx", observation["tx_hash"]), "kind": e["kind"],
+                 "platform": e.get("platform"), "asset": e["token"].lower(), "amount": e.get("raw", 0),
+                 "amount_usd": e.get("amount_usd")} for e in rows]
+
+    events = events_for(target)
+    kinds = {e["kind"] for e in events}
+    history = observation.get("history", [])
+    cutoff = min(e["t"] for e in events)
+    recent = events_for([e for tx in history for e in tx if 0 <= cutoff - e["t"] <= intent.WINDOW])
+    labels = {"repaid": "SHORT_TERM_CYCLING", "leverage_expansion": "LEVERAGING", "refinancing": "REFINANCING"}
+    if kinds == {"repay"}:
+        # An observed same-token draw followed by repayment in the target can establish a short cycle.
+        draws = intent.classify(recent + events, require_materiality=True)
+        target_hashes = {e["tx"].lower() for e in events}
+        if any(d["intent"] == "repaid" and d["evidence_tx"].lower() in target_hashes for d in draws):
+            return "SHORT_TERM_CYCLING"
+        return "DELEVERAGING"
+    borrows = intent.classify(events, require_materiality=True)
+    if borrows:
+        predictions = set()
+        for draw in borrows:
+            prediction = labels.get(draw["intent"], "INSUFFICIENT")
+            if draw["intent"] == "unclassified" and kinds == {"borrow"} and recent:
+                # A new draw following a material, different-token Aave repayment is a debt-switch signal.
+                last = recent[-1]
+                if (last["kind"] == "repay" and last["platform"] == "Aave" and last["asset"] != draw["asset"]
+                        and last["amount_usd"] is not None):
+                    principal = next((e["amount_usd"] for e in events if e["kind"] == "borrow"
+                                      and e["asset"] == draw["asset"] and e["tx"] == draw["tx"]), None)
+                    if principal and last["amount_usd"] >= intent.MIN_ACTION_FRACTION * principal:
+                        prediction = "REFINANCING"
+            predictions.add(prediction)
+        return predictions.pop() if len(predictions) == 1 else "INSUFFICIENT"
+    debt = (observation.get("pre_state") or {}).get("debt_usd")
+    if debt is not None and kinds in ({"supply"}, {"withdraw"}):
+        if debt == 0:
+            return "SAVINGS"
+        return "COLLATERAL_ADDED" if "supply" in kinds else "COLLATERAL_WITHDRAWN"
+    return "INSUFFICIENT"
+
+
 def compare(observations: list[dict], labels: dict[str, str], groups: dict | None = None) -> dict:
-    """Fit once on January-August and report two exploratory November-December tests.
+    """Fit on January-August, tune on September-October and report two exploratory November-December tests.
 
     The unseen-account subset excludes every account recorded in training or validation months,
     including earlier cases without labels. Both tests use the same fitted models and predictions.
@@ -519,7 +709,9 @@ def compare(observations: list[dict], labels: dict[str, str], groups: dict | Non
         "definition": "November-December accounts absent from all January-October observations.",
     }
     result = {
-        "status": "BLOCKED", "design": "exploratory", "train": len(train), "test": len(test),
+        "status": "BLOCKED", "design": "exploratory", "feature_version": 3,
+        "scope": "Scoped targets are USDC debt operations or WETH/wstETH collateral operations.",
+        "temporal_gap": "September and October separate training and test by 61 days; history spans seven days.", "train": len(train), "test": len(test),
         "test_accounts": len({o["account"].lower() for o in test}), "macro_f1": None,
         "accuracy": None, "history_gain": None, "order_gain": None, "by_group": {},
         "split_manifest": {**{name: [_split_record(o) for o in rows] for name, rows in parts.items()},
@@ -537,25 +729,51 @@ def compare(observations: list[dict], labels: dict[str, str], groups: dict | Non
         unseen["blocked_by"] = reasons
         return result
 
-    predictions = {}
-    for model in sequence.MODELS:
-        rng = random.Random(0) if model == "SHUFFLED" else None
-        predict = fit([sequence.features(o, model, rng) for o in train], [labels[o["id"]] for o in train])
-        predictions[model] = predict([sequence.features(o, model, rng) for o in test])
-    result.update(status="EVALUATED", **_test_scores(test, labels, predictions, groups))
+    predictions = {"RULES": [rule_prediction(o) for o in test]}
+    train_labels = [labels[o["id"]] for o in train]
+    validation = parts["validation"]
+    validation_labels = [labels[o["id"]] for o in validation]
+    settings, runs = {}, {}
+    for model in ("M1", "M2", "M3", "M4"):
+        x = [sequence.features(o, model) for o in train]
+        v = [sequence.features(o, model) for o in validation]
+        # Deterministic ties favour stronger shrinkage, then ordinary class weights.
+        candidates = [(l2, balanced) for l2 in (10.0, 1.0, 0.1) for balanced in (False, True)] if v else [(1.0, False)]
+        best = -1
+        for l2, balanced in candidates:
+            predict = fit(x, train_labels, l2=l2, balanced=balanced)
+            score = macro_f1(validation_labels, predict(v)) if v else 0
+            if score > best:
+                best, selected = score, predict
+                settings[model] = {"l2": l2, "balanced": balanced, "validation_macro_f1": score if v else None}
+        predictions[model] = selected([sequence.features(o, model) for o in test])
+
+    for model in ("SHUFFLED", "LATEST_FIXED"):
+        runs[model] = []
+        for seed in range(PERMUTATIONS):
+            rng = random.Random(seed)
+            x = [sequence.features(o, model, rng) for o in train]
+            predict = fit(x, train_labels, l2=settings["M4"]["l2"], balanced=settings["M4"]["balanced"])
+            runs[model].append(predict([sequence.features(o, model, rng) for o in test]))
+        predictions[model] = runs[model][0]
+    result["model_selection"] = {"validation_cases": len(validation), "models": settings,
+                                 "controls_use": "M4 settings", "permutation_seeds": list(range(PERMUTATIONS)),
+                                 "per_case_control_predictions": "seed 0; reported scores average all seeds"}
+    result.update(status="EVALUATED", **_test_scores(test, labels, predictions, groups, runs))
     result["predictions"] = {
         o["id"]: {"reference": labels[o["id"]], "models": {model: values[index] for model, values in predictions.items()}}
         for index, o in enumerate(test)
     }
     if unseen_test:
         unseen_predictions = {model: [values[index] for index in unseen_indices] for model, values in predictions.items()}
-        unseen.update(status="EVALUATED", **_test_scores(unseen_test, labels, unseen_predictions, groups))
+        unseen_runs = {model: [[row[i] for i in unseen_indices] for row in samples] for model, samples in runs.items()}
+        unseen.update(status="EVALUATED", **_test_scores(unseen_test, labels, unseen_predictions, groups, unseen_runs))
     else:
         unseen["blocked_by"] = ["No eligible test account is absent from both training and validation months."]
     return result
 
 
-def summary(observations: list[dict], labels: dict, evaluation: dict | None, provisional: dict | None = None) -> dict:
+def summary(observations: list[dict], review: dict, evaluation: dict | None, provisional: dict | None = None) -> dict:
     """What the dashboard shows: counts per cohort, labels filled in so far, the last `evaluate` result and,
     kept apart from it, the last `evaluate-ai` result (`provisional`)."""
     from app import prestate
@@ -575,8 +793,8 @@ def summary(observations: list[dict], labels: dict, evaluation: dict | None, pro
     return {"pilot": cohort(pilot), "confirmatory": cohort(confirmatory),
             "superseded": sum(o["cohort"] not in ("pilot", CONFIRMATORY) for o in observations),
             "history_cap": sequence.CAP, "history_days": sequence.DAYS,
-            "labels": {reviewer: len(found.keys() & wanted) for reviewer, found in labels.items()},
-            "labelled_by_both": len(reference(labels).keys() & wanted), "label_rows": len(wanted),
+            "labels": review["counts"],
+            "labelled_by_both": review["labelled_by_both"], "label_rows": len(wanted),
             "evaluation": evaluation, "provisional": provisional}
 
 
@@ -616,7 +834,7 @@ def evaluate():
         status |= {"status": "BLOCKED", "blocked_by": blocked, "macro_f1": None}
     else:
         exact_labels = {key: label for key, label in review["labels"].items() if key in eligible_ids}
-        status |= compare(scoped, exact_labels)
+        status |= compare(scoped, exact_labels, GROUPS)
     RESULTS.mkdir(exist_ok=True)
     destination = RESULTS / "intent_study.json"
     with tempfile.NamedTemporaryFile(dir=RESULTS, delete=False) as file:
@@ -639,6 +857,12 @@ def read_ai_labels() -> dict[str, str]:
     return {row[0]: row[1].strip().upper() for row in rows if len(row) > 1 and row[1].strip().upper() in CLASSES}
 
 
+def csv_population(observations):
+    scoped = [o for o in observations if o["cohort"] == CONFIRMATORY and o["target"]]
+    excluded = {o["id"]: reason for o in scoped if (reason := csv_exclusion(o))}
+    return [csv_evidence(o) for o in scoped if o["id"] not in excluded], excluded
+
+
 def evaluate_ai():
     """The same comparison with an AI assistant's labels as the reference: a provisional run of the pipeline.
 
@@ -647,15 +871,15 @@ def evaluate_ai():
     """
     observations = json.loads(OBSERVATIONS.read_text())["observations"]
     labels = read_ai_labels()
-    confirmatory = [csv_evidence(o) for o in observations if o["cohort"] == CONFIRMATORY and o["target"]]
+    confirmatory, excluded = csv_population(observations)
     missing = sum(o["id"] not in labels for o in confirmatory)
-    status = {"label_source": AI_SOURCE, "confirmatory": len(confirmatory), "labelled": len(confirmatory) - missing,
+    status = {"excluded_csv_evidence": excluded, "label_source": AI_SOURCE, "confirmatory": len(confirmatory), "labelled": len(confirmatory) - missing,
               "classes": {part: dict(Counter(labels[o["id"]] for o in confirmatory if o["id"] in labels and _part(o) == part))
                           for part, _, _ in SPLIT}}
     if missing or not confirmatory:
         status |= {"status": "BLOCKED", "blocked_by": [f"{missing} confirmatory cases have no AI label."], "macro_f1": None}
     else:
-        status |= {"status": "EVALUATED", **compare(confirmatory, labels)}
+        status |= {"status": "EVALUATED", **compare(confirmatory, labels, GROUPS)}
     (RESULTS / "intent_study_ai.json").write_text(json.dumps(status, indent=1))
     print(json.dumps(status, indent=1))
 
@@ -699,6 +923,7 @@ def panel_agreement(panel: dict[str, dict[str, str]], ids: list[str]) -> dict:
             pairs[f"{first}-{second}"] = {"raw": sum(x == y for x, y in zip(a, b)) / len(ids), "cohens_kappa": kappa(a, b)}
     table = [[panel[name][i] for name in names] for i in ids]
     return {"cases": len(ids), "pairs": pairs, "fleiss_kappa": fleiss(table),
+            "interpretation": "Mixed-panel Fleiss kappa is descriptive. Human-human agreement is in the independent review report.",
             "all_agree": sum(len(set(votes)) == 1 for votes in table),
             "two_agree": sum(len(set(votes)) == 2 for votes in table),
             "none_agree": sum(len(set(votes)) == len(votes) for votes in table)}
@@ -728,21 +953,21 @@ def disagreement(panel: dict[str, dict[str, str]], observations: list[dict]) -> 
 
 
 def evaluate_panel():
-    """The comparison with the majority label of one human and two AI models as the reference.
+    """Exploratory comparison against the human panel member, with AI agreement reported separately.
 
     Saved apart from intent_study.json (two human reviewers) and intent_study_ai.json (one AI labeller).
     """
     observations = json.loads(OBSERVATIONS.read_text())["observations"]
     panel = read_panel()
-    confirmatory = [csv_evidence(o) for o in observations if o["cohort"] == CONFIRMATORY and o["target"]]
+    confirmatory, excluded = csv_population(observations)
     ids = [o["id"] for o in confirmatory]
     labelled = {name: sum(i in found for i in ids) for name, found in panel.items()}
-    status = {"annotators": PANEL, "confirmatory": len(ids), "labelled": labelled}
+    status = {"excluded_csv_evidence": excluded, "label_source": "Single human panel member (sheet A)", "annotators": PANEL, "confirmatory": len(ids), "labelled": labelled}
     missing = [f"{PANEL[name]} has labelled {count} of {len(ids)} cases." for name, count in labelled.items() if count < len(ids)]
     if missing or not ids:
         status |= {"status": "BLOCKED", "blocked_by": missing or ["No confirmatory cases."], "macro_f1": None}
     else:
-        reference_labels = {i: majority([found[i] for found in panel.values()]) for i in ids}
+        reference_labels = panel["human"]
         unanimous = {i for i in ids if len({found[i] for found in panel.values()}) == 1}
         groups = GROUPS | {"labels": lambda o: "all 3 annotators agreed" if o["id"] in unanimous else "annotators split"}
         status |= {"status": "EVALUATED", "agreement": panel_agreement(panel, ids),
@@ -775,7 +1000,7 @@ paired with one affected account. Give every row exactly one label.
 - `time_utc`: when the target transaction happened.
 - `target_transaction`: the Aave pool events of the transaction to label (supply, borrow, repay, withdraw; amount and asset).
 - `state_before`: the account's collateral, debt and health factor, with the observation boundary stated in the value.
-- `state_is_stale`: "yes" when the account acted earlier in the same block, so `state_before` is out of date.
+- `state_is_stale`: "yes" when a previous-block snapshot misses earlier account activity in the target block, so `state_before` is out of date.
 - `history`: the account's Aave and Spark pool events in the 7 days before, oldest first, at most the last 20
   transactions, separated by " | ". "none found" means none was retrieved, not that the account was inactive elsewhere.
 

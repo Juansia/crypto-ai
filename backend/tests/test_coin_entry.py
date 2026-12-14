@@ -67,7 +67,8 @@ def test_from_coin_selection_to_after_independent_review(symbol, tmp_path, monke
     monkeypatch.setattr(entry_sol, "_rpc", block_time)
     async def batch(http, rows, cutoff=None):
         return [await risk(c) for c in rows]
-    async def market(asset, question, mode, profile):
+    async def market(asset, question, mode, profile, *, chain):
+        assert chain["counts"]["linked_cases"] == chain["counts"]["usable_wallets"] == 5
         assert asset == symbol and mode == "paper" and profile == "economy"
         yield "synthesis", {"trade_decision": "approve",
                             "paper_plan": {"reference_entry": 100, "stop_loss": 90, "take_profit": 115}}

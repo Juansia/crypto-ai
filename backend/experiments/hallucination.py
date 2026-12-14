@@ -79,7 +79,7 @@ def score_note(specialists: dict, report: dict, debate: list | None = None) -> t
     kept = fact_values([specialists[name]["analysis"] for name in ("macro", "technical", "onchain", "sentiment")]
                        + [turn[side] for turn in debate or [] for side in ("bull", "bear")]
                        + [report[key] for key in ("bull_case", "bear_case", "answer", "risk_notes") if key in report])
-    removed = len(report["ungrounded"])
+    removed = len(report["ungrounded"]) - len(report.get("audit_diffs", [])) + report.get("audit_removed_figures", 0)
     return len(kept) + removed, removed
 
 

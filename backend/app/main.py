@@ -7,6 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from functools import partial
+from pathlib import Path
 
 import asyncpg
 import httpx
@@ -18,9 +19,17 @@ from pydantic import BaseModel
 
 from . import config, entry, eth_prediction, facts, llm, memory, net, onchain, pipeline, wallet
 from .assets import ASSETS, related_markets
-from . import market_grade, question_scope
+from . import market_grade, question_scope, stage_a_roles
 from .debate_context import load_llmlingua2
 from .stage_a_snapshot import freeze as freeze_market_snapshot
+
+# Compute once per worker deployment. Include verification, schemas and fact builders
+# as well as prompt sources so cached reports follow the running implementation.
+_source = Path(__file__).resolve().parent
+ANALYSIS_VERSION = hashlib.sha256(b"".join(
+    path.relative_to(_source).as_posix().encode() + hashlib.sha256(path.read_bytes()).digest()
+    for path in sorted(_source.rglob("*.py"))
+)).hexdigest()
 
 ANALYSIS_TTL = 600  # seconds a finished analysis is reused, to protect the daily LLM limit
 
@@ -95,18 +104,19 @@ def _event(name: str, data) -> str:
     return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
 
-async def _analysis_events(symbol: str, question: str, mode: str, profile: str, *, interactive=False):
+async def _analysis_events(symbol: str, question: str, mode: str, profile: str, *, interactive=False, chain=None):
     """Server-sent events: facts, specialists, a debate event per round in debate mode, synthesis (or error)."""
     state = app.state
     model_path = config.LLMLINGUA2_MODEL_PATH if profile in ("compact", "combined") else ""
-    cache_input = json.dumps([question.strip(), config.LLM_PROVIDER, config.LLM_MODEL, model_path])
+    cache_input = json.dumps([question.strip(), config.LLM_PROVIDER, config.LLM_MODEL, model_path,
+                              stage_a_roles.prompt_source_version(), ANALYSIS_VERSION])
     key = f"analysis:v6:{interactive}:{mode}:{profile}:{symbol}:" + hashlib.sha256(cache_input.encode()).hexdigest()
     if profile == pipeline.REVIEW_PROFILE:
         key += ":cited-debate-v2"
     eth_paper = symbol == "ETH" and mode == "paper"
     if eth_paper:
         key += ":eth-prediction-v1"
-    cached = None if config.KALSHI_RESEARCH_EXPORT else await state.redis.get(key)
+    cached = None if chain is not None or config.KALSHI_RESEARCH_EXPORT else await state.redis.get(key)
     if cached:
         for name, data in json.loads(cached):
             yield name, data
@@ -141,8 +151,12 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
         if mode == "analogues":   # needs the table built by: python -m app.memory
             payload["analogues"] = await memory.retrieve(
                 state.db, symbol, payload["technical"]["1d"], datetime.fromisoformat(payload["as_of"]))
-        if eth_paper or mode == "analogues":
-            payload["stage_a"] = {**payload["stage_a"], **freeze_market_snapshot(payload)}
+        if chain is not None:
+            payload = {**payload, "lending": chain["counts"]}
+        if chain is not None or eth_paper or mode == "analogues":
+            payload["stage_a"] = {**payload.get("stage_a", {}), **freeze_market_snapshot(payload)}
+        if chain is not None:
+            payload["stage_a"]["lending_sources"] = chain
         events = [("facts", payload)]
         yield "facts", payload
         options = {} if mode == "single" else {"profile": profile, "compressor": state.compressor}
@@ -153,8 +167,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
             if name == "synthesis":
                 data = {**data, "token_usage": usage.summary()}
                 if mode != "single":
-                    inputs = market_grade.inputs(panel, payload["technical"]["1d"])
-                    inputs["zones"] = payload.get("zones")
+                    inputs = market_grade.inputs(panel, (payload.get("technical") or {}).get("1d"), payload.get("zones"))
                     data["market_grade"] = market_grade.grade(data.get("trade_decision"), inputs, market_grade.ZONED)
             events.append((name, data))
             yield name, data
@@ -170,7 +183,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
         symbol, question, json.dumps(payload), json.dumps(stages["specialists"]), json.dumps(stages["synthesis"]),
         round((time.monotonic() - started) * 1000), mode, json.dumps(debate) if debate else None, config.LLM_MODEL,
     )
-    if not config.KALSHI_RESEARCH_EXPORT:
+    if chain is None and not config.KALSHI_RESEARCH_EXPORT:
         ttl = ANALYSIS_TTL
         if eth_paper:
             quote = prediction.get("quote", {})
@@ -217,18 +230,20 @@ async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str
     if not re.fullmatch("[0-9a-f]{64}", discovery_id):
         raise HTTPException(400, "Invalid discovery ID")
     cases = await app.state.redis.get(f"entry:discovery:{symbol}:{discovery_id}")
-    if not cases:
-        if not entry.round_path(symbol, discovery_id).exists():
-            raise HTTPException(409, "This case selection expired. Load the cases again.")
-        rows = entry.saved_inputs(symbol, discovery_id)[2]["cases"]
-    else:
-        rows = json.loads(cases)
-    if reconstruct or policy_version == "proposed_v1":
-        from experiments.stage_c_replay import reconstruct_cases, DEFAULT_POOL_SOURCE
-        from . import entry_hype
-        url = entry_hype._url() if symbol == "HYPE" else (config.AAVE_PRESTATE_RPC_URL or DEFAULT_POOL_SOURCE)
-        rows, _, _ = await reconstruct_cases(symbol, rows, url)
-    return {"cohort": entry.freeze(symbol, rows)}
+    if not cases and not entry.round_path(symbol, discovery_id).exists():
+        raise HTTPException(409, "This case selection expired. Load the cases again.")
+    from experiments.stage_c_replay import reconstruct_cases, DEFAULT_POOL_SOURCE, StreamError
+    try:
+        rows = json.loads(cases) if cases else entry.saved_inputs(symbol, discovery_id)[2]["cases"]
+        if reconstruct or policy_version in ("proposed_v1", "risk_v4"):
+            from . import entry_hype
+            url = entry_hype._url() if symbol == "HYPE" else (config.AAVE_PRESTATE_RPC_URL or DEFAULT_POOL_SOURCE)
+            rows, _, _ = await reconstruct_cases(symbol, rows, url)
+        return {"cohort": entry.freeze(symbol, rows)}
+    except (StreamError, httpx.HTTPError, asyncio.TimeoutError, onchain.ChainError) as error:
+        raise HTTPException(502, "Historical replay provider unavailable.") from error
+    except (ValueError, KeyError) as error:
+        raise HTTPException(400, "Invalid case selection or replay evidence.") from error
 
 
 @app.get("/api/entry/{symbol}")
@@ -249,11 +264,22 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         started = datetime.now(timezone.utc)
         market = {}
         question = f"Assess the daily paper long setup for {symbol}."
+        yield _event("progress", {"stage": "B", "message": "Finding lending cases and reading account risk."})
+        data = {"cases": []}
+        risks = []
+        try:
+            data = await asyncio.wait_for(entry.get_cases(app.state.http, app.state.redis, symbol,
+                                                         started, cohort), timeout=100)
+            risks = await entry.wallet_reads(app.state.http, app.state.redis, symbol, data["cases"])
+        except Exception as error:
+            data["error"] = str(error) or "Lending request timed out"
+        chain = entry.debate_inputs(data["cases"], risks, data.get("cohort"))
         yield _event("progress", {"stage": "A", "message": "Checking market facts and running the paper debate."})
         try:
-            async for name, item in _analysis_events(symbol, question, "paper", profile):
+            async for name, item in _analysis_events(symbol, question, "paper", profile, chain=chain):
                 if name == "facts":
                     market["as_of"] = item["as_of"]
+                    market["lending"] = chain
                     if "eth_prediction" in item:
                         market["eth_prediction"] = item["eth_prediction"]
                     market["headlines_status"] = item.get("headlines_status", "available")
@@ -274,15 +300,15 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         except Exception as error:
             market["error"] = str(error) or "Market analysis unavailable"
         yield _event("market", market)
-        yield _event("progress", {"stage": "B", "message": "Finding lending cases and reading account risk."})
-        data = {"cases": []}
-        risks = []
-        try:
-            data = await asyncio.wait_for(entry.get_cases(app.state.http, app.state.redis, symbol,
-                                                         started, cohort), timeout=100)
-            risks = await entry.wallet_reads(app.state.http, app.state.redis, symbol, data["cases"])
-        except Exception as error:
-            data["error"] = str(error) or "Lending request timed out"
+        decision_time = datetime.now(timezone.utc)
+        original = risks
+        risks = [entry.current_read(r, int(entry.timestamp(r["chain_time"]).timestamp()), decision_time)
+                 if r.get("usable") and r.get("chain_time") else r for r in risks]
+        expired = [r["case_id"] for old, r in zip(original, risks) if old.get("usable") and not r.get("usable")]
+        if expired:
+            data["freshness_warning"] = {
+                "case_ids": expired, "debated_usable": chain["counts"]["usable_wallets"],
+                "decision_usable": len(entry.linked_wallets(data["cases"], risks))}
         yield _event("lending", {**data, "wallets": risks})
         yield _event("progress", {"stage": "C", "message": "Checking matching pre-transaction evidence and reviews."})
         try:
@@ -291,7 +317,7 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
             cases = [{**c, "review_final": False} for c in data["cases"]]
             data["error"] = str(error) or "Review data unavailable"
         result = entry.decision(market, cases, risks, policy_version)
-        yield _event("result", {**result, "symbol": symbol, "network": entry.ROUTES[symbol][0],
+        yield _event("result", {**result, "freshness_warning": data.get("freshness_warning"), "symbol": symbol, "network": entry.ROUTES[symbol][0],
                                 "protocol": entry.ROUTES[symbol][1], "cases": cases, "error": data.get("error"),
                                 "started_at": started.isoformat(), "decision_at": datetime.now(timezone.utc).isoformat()})
 
@@ -320,9 +346,9 @@ def intent_study_results():
 
     if not intent_study.OBSERVATIONS.exists():
         raise HTTPException(404, "Not collected yet: run python -m experiments.intent_study collect")
-    stored = json.loads(intent_study.OBSERVATIONS.read_text())
+    stored = json.loads(intent_study.OBSERVATIONS.read_text(encoding="utf-8-sig"))
     saved = [intent_study.RESULTS / name for name in ("intent_study.json", "intent_study_ai.json", "intent_study_panel.json")]
-    evaluation, provisional, panel = (json.loads(path.read_text()) if path.exists() else None for path in saved)
+    evaluation, provisional, panel = (json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else None for path in saved)
     inputs = intent_study.annotation_inputs(stored)
     review = annotation.evaluation(*inputs,
                                    path=intent_study.RESULTS / annotation.DB_PATH.name)
@@ -337,9 +363,7 @@ def intent_study_results():
     elif evaluation and evaluation["status"] == "EVALUATED" and not report_round:
         evaluation = {"status": "STALE", "macro_f1": None,
                       "blocked_by": ["The saved evaluation predates independent review and adjudication."]}
-    summary = intent_study.summary(stored["observations"], intent_study.read_labels(), evaluation, provisional)
-    if review["round_id"] is not None:
-        summary.update(labels=review["counts"], labelled_by_both=review["labelled_by_both"])
+    summary = intent_study.summary(stored["observations"], review, evaluation, provisional)
     # `panel` is the run on one human and two AI annotators (`evaluate-panel`), kept apart from the other two.
     markets = {o["id"]: related_markets(e["token"] for e in o["target"]) for o in stored["observations"]
                if o["cohort"] == intent_study.CONFIRMATORY}
@@ -352,6 +376,7 @@ class Label(BaseModel):
     round_id: int
     label: str
     evidence: str = ""
+    evidence_citation: str | None = None
 
 
 class Submission(BaseModel):
@@ -403,7 +428,7 @@ def intent_label_cases(reviewer: str, asset: str | None = None, cohort: str | No
 @app.put("/api/intent-labels/{reviewer}/{case_id}")
 def intent_label_save(reviewer: str, case_id: str, body: Label, asset: str | None = None, cohort: str | None = None):
     _annotation_request(annotation.save_label, reviewer, body.round_id, case_id, body.label.strip().upper(),
-                        body.evidence.strip(), asset=asset, cohort=cohort)
+                        body.evidence.strip(), asset=asset, cohort=cohort, evidence_citation=body.evidence_citation)
     return {"saved": True}
 
 
@@ -427,8 +452,19 @@ def intent_adjudication_save(case_id: str, body: Adjudication, asset: str | None
 async def history():
     rows = await app.state.db.fetch(
         "SELECT id, created_at, symbol, question, mode, model, report->>'verdict' AS verdict,"
-        " jsonb_array_length(report->'ungrounded') AS ungrounded, latency_ms,"
-        " (SELECT sum(value::int) FROM jsonb_each_text(report #> '{risk_review,evidence,masked_passages}'))"
+        " CASE WHEN jsonb_typeof(report->'ungrounded') = 'array' THEN jsonb_array_length(report->'ungrounded')"
+        " ELSE 0 END AS ungrounded, latency_ms,"
+        " report->'narrative_masks' AS narrative_masks, (report->>'audit_removed_figures')::int AS audit_removed_figures,"
+        " (SELECT sum(value::int) FROM jsonb_each_text(CASE"
+        " WHEN jsonb_typeof(report #> '{risk_review,evidence,masked_passages}') = 'object'"
+        " THEN report #> '{risk_review,evidence,masked_passages}'"
+        " WHEN jsonb_typeof(report->'narrative_masks') = 'object' THEN report->'narrative_masks' ELSE '{}'::jsonb END))"
         " AS masked_passages"
         " FROM analyses ORDER BY id DESC LIMIT 20")
-    return [{**dict(row), "created_at": row["created_at"].isoformat()} for row in rows]
+    result = []
+    for row in rows:
+        item = {**dict(row), "created_at": row["created_at"].isoformat()}
+        if isinstance(item.get("narrative_masks"), str):
+            item["narrative_masks"] = json.loads(item["narrative_masks"])
+        result.append(item)
+    return result

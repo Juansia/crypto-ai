@@ -73,7 +73,7 @@ function Gate({ removed }) {
   return (
     <p className="font-sans text-sm text-ink-2">
       <span aria-hidden="true" className="mr-1.5 text-critical">✕</span>
-      The numeric checks removed {removed.length} {removed.length === 1 ? "figure" : "figures"}.
+      Verification flagged {removed.length} {removed.length === 1 ? "item" : "items"}.
       {" "}<span className="tabular-nums text-ink">{removed.join(", ")}</span>
     </p>
   );

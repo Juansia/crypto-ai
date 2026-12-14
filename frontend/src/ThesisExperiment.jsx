@@ -8,7 +8,7 @@ const MODELS = [
   ["M1", "Target transaction"],
   ["M2", "M1 + position state before it"],
   ["M3", "M2 + unordered history"],
-  ["M4", "M2 + ordered history"],
+  ["M4", "M3 + ordered history"],
   ["SHUFFLED", "M4 with the history order shuffled"],
 ];
 
@@ -92,8 +92,13 @@ function Scores({ evaluation }) {
   // Exploratory estimates, not hypothesis tests: how much the score moved, and how uncertain that is.
   const hypotheses = done && [
     ["What prior history added", "M3 against M2", evaluation.history_gain],
-    ["What the order of history added", "M4 against the shuffled control", evaluation.order_gain],
-  ];
+    ["Ordering, including which transaction was latest", "M4 against the shuffled control", evaluation.order_gain],
+    ["Ordering with at least two prior transactions", "M4 against the shuffled control", evaluation.order_gain_two_or_more],
+    ["Earlier ordering with the latest transaction fixed", "At least three prior transactions", evaluation.earlier_order_gain],
+    ["Pre-state gain", "M2 against M1", evaluation.state_gain],
+    ["Ordered slots gain", "M4 against M3", evaluation.ordered_slots_gain],
+    ["History model against rules", "M3 against RULES", evaluation.history_model_vs_rules],
+  ].filter(([, , result]) => result?.difference != null);
   return (
     <>
       <table className="mt-4 w-full text-left text-sm tabular-nums">
@@ -107,7 +112,7 @@ function Scores({ evaluation }) {
           {MODELS.map(([key, label]) => (
             <tr key={key} className="border-b border-rule">
               <th scope="row" className="py-2 pr-3 font-normal">
-                <span className="font-semibold">{key === "SHUFFLED" ? "Control" : key}</span> <span className="text-ink-2">{label}</span>
+                <span className="font-semibold">{key === "SHUFFLED" ? "Control" : key}</span> <span className="text-ink-2">{key === "M4" && evaluation && !evaluation.feature_version ? "M2 + ordered history" : label}</span>
               </th>
               <td className={`pl-3 text-right ${done ? "" : "text-ink-3"}`}>{f1(done ? evaluation.macro_f1[key] : null)}</td>
             </tr>
@@ -121,7 +126,7 @@ function Scores({ evaluation }) {
               <dt className="font-semibold">{name} <span className="font-normal text-ink-2">({comparison})</span></dt>
               <dd>
                 {signed(result.difference)} macro-F1, plausible range {signed(result.interval_95[0])} to {signed(result.interval_95[1])}
-                {" "}(95% bootstrap over accounts).
+                {" "}(95% bootstrap over {result.seed_differences ? "accounts and permutation seeds" : "accounts"}).
               </dd>
             </div>
           ))}
@@ -397,18 +402,18 @@ export default function ThesisExperiment(props) {
       <p className="max-w-3xl text-sm text-ink-2">
         Does an account's earlier Aave history help classify leveraging and deleveraging? This is the experiment from chapters 4 and 5 of the
         thesis working draft of 3 November 2026, rebuilt on this terminal's on-chain reader. Every figure below is read from the saved
-        experiment files.
+        experiment files. Scoped target events cover USDC borrowing and repayment and WETH or wstETH supply and withdrawal.
       </p>
       {data && !done && (
         <p className="mt-3 max-w-3xl border-l-2 border-warning pl-3 text-sm">
           {data.panel?.status === "EVALUATED"
-            ? "The saved panel result uses one human reviewer and two AI models with a majority reference. The updated evaluation requires exact pre-transaction state and two submitted reviews with adjudication."
+            ? "The saved panel result is exploratory. The updated evaluation requires exact pre-transaction state and two submitted reviews with adjudication."
             : "The updated evaluation becomes available after exact state collection, independent review submissions and adjudication."}
         </p>
       )}
       {data?.panel && (
         <div className="mt-4">
-          <Card title="Result with 3 annotators: one human, two AI models" note="Reference label: what at least 2 of the 3 chose; 3 different answers count as insufficient evidence. 8 classes.">
+          <Card title="Result with 3 annotators: one human, two AI models" note={data.panel.label_source ?? "Historical run using the majority vote of one human and two AI annotators."}>
             <Panel run={data.panel} />
           </Card>
         </div>

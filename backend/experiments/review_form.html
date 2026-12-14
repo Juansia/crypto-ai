@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Independent evidence review</title>
+<style>
+body{margin:0 auto;max-width:1160px;padding:24px;background:#f2f6f7;color:#152f40;font:16px/1.5 system-ui}
+section,aside{background:white;border:1px solid #ccdade;border-radius:12px;padding:18px}main{display:grid;grid-template-columns:1.3fr 1fr;gap:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;max-height:60vh;overflow-y:auto;font-size:14px}input,textarea,select,button{padding:9px;border:1px solid #86a2a8;border-radius:6px;font:inherit;max-width:100%;box-sizing:border-box}button{background:#125851;color:white;cursor:pointer}label{display:block;margin:10px 0;font-weight:600}textarea,select{width:100%}nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:15px 0}#jump{width:auto}b,summary{color:#006258}summary{cursor:pointer}h1,h2{margin:0 0 8px}#count{font-weight:bold}small{display:block} @media(max-width:780px){main{display:block}}
+</style>
+<h1>Independent evidence review</h1>
+<p>Work alone using only the evidence shown. Enter your reviewer ID. Save your draft before closing this page and reload it to resume. Nothing is sent online.</p>
+<nav><input id="person" placeholder="Reviewer ID" aria-label="Reviewer ID"><button id="save">Save draft</button><label>Load draft <input type="file" id="load" accept=".json"></label><button id="finish">Export final review</button></nav>
+<nav><button id="prev">←</button><select id="jump" aria-label="Select case"></select><button id="next">→</button><span id="count"></span></nav>
+<main><section><h2 id="title"></h2><p id="prompt"></p><pre id="facts"></pre></section>
+<aside><b>Decision guide</b><div id="guide"></div>
+<label>Choose one label<select id="label"></select></label>
+<label id="cite">Distress evidence ID<select id="citation"></select></label>
+<label>Justification<textarea id="reason" rows="5" placeholder="Identify the observation that best supports your judgment."></textarea></label>
+<small id="warning" role="status"></small></aside></main>
+<script>
+const packet=/*DATA*/, $=id=>document.getElementById(id);
+let i=0,answers={};
+const rows=packet.rows;
+function valid(a,x){return a && Object.hasOwn(x.book,a.label) && a.reason.trim() && (a.label!=='DISTRESS_LIQUIDATION'||x.facts.distress_citations.includes(a.citation))}
+function refresh(){
+ $('count').textContent=rows.filter(x=>valid(answers[x.key],x)).length+' / '+rows.length+' complete';
+ rows.forEach((x,k)=>$('jump').options[k].text=(valid(answers[x.key],x)?'✓ ':'')+(k+1)+' · '+x.title);
+}
+rows.forEach((x,k)=>$('jump').add(new Option(x.title,k)));
+function show(n){
+ i=Math.max(0,Math.min(rows.length-1,n));$('jump').value=i;
+ const x=rows[i],a=answers[x.key]||{};
+ $('title').textContent=x.title;$('prompt').textContent=x.prompt;$('facts').textContent=JSON.stringify(x.facts,null,2);$('facts').scrollTop=0;
+ $('guide').replaceChildren();$('label').replaceChildren(new Option('Choose a label',''));
+ for(const [k,v] of Object.entries(x.book)){
+ let d=document.createElement('details'),s=document.createElement('summary');s.textContent=k;d.append(s,document.createTextNode(v));d.open=x.kind==='verdict';$('guide').append(d);$('label').add(new Option(k,k))}
+ $('label').value=a.label||'';$('reason').value=a.reason||'';
+ $('citation').replaceChildren(new Option('Select a documented ID',''));for(const id of x.facts.distress_citations||[])$('citation').add(new Option(id,id));
+ $('citation').value=a.citation||'';$('cite').style.display=a.label==='DISTRESS_LIQUIDATION'?'block':'none';refresh()
+}
+function edit(){
+ let label=$('label').value;const distress=label==='DISTRESS_LIQUIDATION';
+ $('cite').style.display=distress?'block':'none';
+ answers[rows[i].key]={label,reason:$('reason').value,citation:distress?$('citation').value:''};refresh();
+}
+for(const id of ['label','reason','citation'])$(id).oninput=edit;
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1);$('jump').onchange=()=>show(+$('jump').value);
+function save(final){
+ const reviewer_id=$('person').value.trim();
+ if(!reviewer_id)return alert('Enter your reviewer ID.');
+ const gap=rows.findIndex(x=>!valid(answers[x.key],x));
+ if(final&&gap>=0){show(gap);return alert('Complete the missing label, reason or citation.')}
+ let blob=new Blob([JSON.stringify({fingerprint:packet.fingerprint,reviewer_id,answers,final},null,2)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(final?'review-':'draft-')+reviewer_id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+}
+$('load').onchange=async e=>{try{const v=JSON.parse(await e.target.files[0].text());if(v.fingerprint!==packet.fingerprint||!v.answers)throw Error();answers=v.answers;$('person').value=v.reviewer_id;show(0)}catch{alert('Invalid draft or different review set.')}};
+$('save').onclick=()=>save(false);$('finish').onclick=()=>save(true);show(0)
+</script></html>

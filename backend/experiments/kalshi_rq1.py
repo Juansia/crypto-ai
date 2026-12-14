@@ -125,7 +125,7 @@ async def benchmark(root, frozen, export_path, *, smoke=False, seed=None):
                 record.update(snapshot_id=digest(snapshot), base_snapshot_id=digest(base), cutoff=base["as_of"])
                 with llm.track_usage(usage):
                     events = [e async for e in pipeline.run_debate(chat, snapshot, question,
-                              paper_mode=True, profile=profile)]
+                              paper_mode=True, profile=profile, legacy_replay=smoke)]
                 note = dict(events)["synthesis"]
                 if str(record["raw"]["trade_decision"]).lower() not in pipeline.DECISIONS:
                     record["displayed"] = note

@@ -10,8 +10,10 @@ STANCE = {"bearish": 0, "neutral": 2, "bullish": 4}
 MANAGER = {"reject": 0, "reduce": 10, "approve": 20}
 
 
-def inputs(panel, daily):
-    return {"stances": {role: panel.get(role, {}).get("stance") for role in ROLES},
+def inputs(panel, daily, zones=None):
+    panel, daily = panel or {}, daily or {}
+    return {"stances": {role: (panel.get(role) or {}).get("stance") for role in ROLES},
+            "zones": zones if zones is not None else daily.get("zones"),
             **{key: daily.get(key) for key in ("entry", "sma_20", "atr_14")}}
 
 

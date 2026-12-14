@@ -94,6 +94,7 @@ async def test_three_replicates_and_followups(tmp_path):
         assert result["skip_r2"] is expected
         assert sum(sum(row.values()) for row in result["transitions"].values())==1
         assert result["supported_rate_delta"] is None
+        assert (out / "labels.json").exists() is expected
     with pytest.raises(ValueError):
         series.register(tmp_path,"fixture","another","model")
 
@@ -129,12 +130,14 @@ def test_human_and_automated_denominators_are_independent():
     labels={"a":"supported","b":"contradicted","c":"insufficiently_evidenced"}
     h=claims.audit(p,labels)
     assert (h["supported_rate"],h["annotation_coverage"],h["decidable_fraction"])==(1/3,3/4,2/3)
+    assert h["contradicted_rate"] == 1/3
     class FakeChecker:
         def score(self,docs,claims):
             assert docs==['{"fees": 5}']*4
             return [1,0,1,1],[.9,.1,.7,.8],[],[]
     auto=claims.minicheck(p,FakeChecker(),labels)
     assert auto["agreement"]==1 and auto["paired_decidable"]==2
+    assert auto["cohens_kappa"] == auto["support_f1"] == 1
     assert claims.audit(p,labels)==h
 
 
@@ -176,3 +179,18 @@ async def test_live_path_keeps_first_failed_checkpoint_without_credentials(tmp_p
     assert series.read(folder/"snapshot.json")["stage_a"]["field_manifest"]
     panel=series.read(folder/"panel.json")
     assert panel["status"]=="failed" and panel["attempts"]==[] and panel["schema_version"]
+
+
+def test_claim_masks_remain_distinct_and_punctuation_preserves_links():
+    note = {"answer": "Price rose. [unverified] [unverified]",
+            "claims": [{"claim_text": "Price rose", "snapshot_field_paths": ["price"], "unit_or_window": "USD"}]}
+    packet = claims.packet(note, {"price": 10}, "case", {}, "now")
+    assert len({row["claim_id"] for row in packet["claims"]}) == 3
+    assert packet["claims"][0]["field_path"] == ["price"]
+
+
+def test_rounded_snapshot_and_masked_lexical_proxies():
+    assert stage_a_metrics.words("SMA20 [unverified] $3,412.50") == ["sma20", "3412.50"]
+    assert stage_a_metrics.utilization("SMA20 was $3,412.", {"sma_20": 3412.4}) == 1
+    assert stage_a_metrics.utilization("SMA20 was $3,412.", {"sma_20": 3412.6}) == 0
+    assert stage_a_metrics.novelty("[unverified]", "real evidence") is None

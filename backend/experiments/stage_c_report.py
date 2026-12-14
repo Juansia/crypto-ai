@@ -16,6 +16,7 @@ def agreement(pairs):
 
 def collect(pilot, folder):
     records = []
+    window_id = str(pilot.resolve())
     for report in sorted(folder.glob("*/replay.json")):
         r = load(report)
         sym, cohort = r["asset"], r["trace_cohort"]
@@ -23,7 +24,8 @@ def collect(pilot, folder):
         db = entry.round_path(sym, cohort)
         ev = annotation.evaluation(*state, path=db)
         decisions = {}
-        if ev["initial_labels"]:
+        initial = ev["initial_labels"] or {}
+        if initial and all(set(initial.get(role, {})) == {case["id"] for case in state[0]} for role in annotation.REVIEWERS):
             decisions = {c["id"]: c["decision"] for c in annotation.adjudicator_view(*state, path=db)["cases"]}
         base = pilot / "observations" / sym
         lending = load(base / "lending.json")
@@ -31,35 +33,58 @@ def collect(pilot, folder):
         original = {c["case_id"] for c in lending["data"]["cases"]}
         if original != {c["case_id"] for c in state[2]["cases"]}:
             raise ValueError("Window and replay case IDs differ")
+        window = (window_id, sym)
+        if not original:
+            records.append(dict(symbol=sym, observed_at=lending["started"], window=window,
+                                discovered=lending["data"].get("discovered"), key=None))
         for c in state[2]["cases"]:
             cid = c["case_id"]
-            pair = tuple(ev["initial_labels"][k][cid] for k in ("A","B")) if ev["initial_labels"] else None
+            pair = tuple(initial.get(k, {}).get(cid) for k in annotation.REVIEWERS)
+            normalize = str.lower if c["network"] in ("ethereum", "hyperevm") else str
             w = wallets.get(cid, {})
             records.append({"symbol": sym, "event_time": c["event_time"], "observed_at": lending["started"],
-                "window": (lending["started"], cohort), "discovered": lending["data"].get("discovered"),
-                "key": (c["network"], c["account"], c["tx_hash"]), "usable": w.get("usable") is True and w.get("account") == c["account"],
+                "window": window, "discovered": lending["data"].get("discovered"),
+                "key": (c["network"], normalize(c["account"]), normalize(c["tx_hash"])), "usable": w.get("usable") is True and normalize(w.get("account") or "") == normalize(c["account"]),
                 "state_status": c["provenance"]["state_status"], "failure_reason": c["provenance"]["failure_reason"],
-                "pair": pair, "adjudicated": bool(decisions.get(cid)), "final": cid in ev["labels"] or
-                bool(pair and (pair[0] == pair[1] or decisions.get(cid)))})
+                "pair": pair if all(pair) else None, "adjudicated": bool(decisions.get(cid)), "final": ev["status"] == "READY" and cid in ev["labels"]})
+    # Empty observations have no frozen cohort and thus no replay file.
+    seen = {r["symbol"] for r in records}
+    for path in sorted((pilot / "observations").glob("*/lending.json")):
+        sym = path.parent.name
+        if sym in seen:
+            continue
+        lending = load(path)
+        data = lending.get("data") or {}
+        if data.get("cases") == []:
+            records.append(dict(symbol=sym, observed_at=lending["started"], window=(window_id, sym),
+                                discovered=data.get("discovered"), key=None))
     return records
 
 
 def summary(rows):
-    ordered = sorted(rows, key=lambda r: (r["observed_at"], r["window"], r["key"], r["symbol"]))
+    ordered = sorted(rows, key=lambda r: (r["observed_at"], r["window"], r["key"] or (), r["symbol"]))
     unique, windows = {}, {}
     recurring = defaultdict(set)
     duplicates = []
+    def rank(row):
+        exact = row["state_status"] == "exact"
+        return (exact and row["usable"], exact, row["final"], bool(row["pair"]), row["usable"])
+
     for r in ordered:
         windows[r["window"]] = r["discovered"]
+        if r["key"] is None:
+            continue
         recurring[r["key"][:2]].add(r["window"][0])
         if r["key"] in unique:
-            duplicates.append({"key": r["key"], "window": r["window"]})
+            if rank(r) > rank(unique[r["key"]]):
+                unique[r["key"]], r = r, unique[r["key"]]
+            duplicates.append({"key": r["key"], "window": [Path(r["window"][0]).name, *r["window"][1:]]})
         else:
             unique[r["key"]] = r
     data = list(unique.values())
     usable = [r for r in data if r["usable"]]
     exact = [r for r in usable if r["state_status"] == "exact"]
-    pairs = [r["pair"] for r in data if r["pair"]]
+    pairs = [r["pair"] for r in exact if r["pair"]]
     dates = sorted(r["event_time"] for r in data)
     observed = sorted(r["observed_at"] for r in ordered)
     return {"discovered": sum(windows.values()) if windows and all(v is not None for v in windows.values()) else None,
@@ -67,7 +92,7 @@ def summary(rows):
             "linked": len(data), "usable": len(usable), "exact": len(exact),
             "independently_double_labeled": sum(bool(r["pair"]) for r in exact),
             "adjudicated": sum(r["adjudicated"] for r in exact), "finalized_exact": sum(r["final"] for r in exact),
-            "case_denominator": len(data), "source_rows": len(rows), "duplicate_cases": duplicates,
+            "case_denominator": len(data), "source_rows": len(data) + len(duplicates), "duplicate_cases": duplicates,
             "recurring_accounts": [list(k) for k,v in sorted(recurring.items()) if len(v)>1],
             "observation_range": [observed[0], observed[-1]] if observed else [],
             "event_range": [dates[0], dates[-1]] if dates else [],
@@ -75,12 +100,14 @@ def summary(rows):
             **agreement(pairs)}
 
 
-def report(windows, out):
+def report(windows, out, *, question="rq2"):
     rows = [r for pilot, root in windows for r in collect(Path(pilot), Path(root))]
     groups = {s: summary([r for r in rows if r["symbol"] == s]) for s in sorted(entry.ROUTES)}
     groups["Overall"] = summary(rows)
-    immutable(out / "rq2.json", canonical({"schema_version": SCHEMA, "results": groups})+"\n")
-    lines = ["# RQ2 historical review", "", "Counts after linkage use distinct network, account and transaction keys. Usable means a linked, usable Stage B reading. Adjudicated counts resolved disagreements. Agreement uses initial paired labels before adjudication.", "",
+    if question not in ("rq1", "rq2"):
+        raise ValueError("Unknown question")
+    immutable(out / f"{question}.json", canonical({"schema_version": SCHEMA, "results": groups})+"\n")
+    lines = [f"# {question.upper()} historical review", "", "Counts after linkage use distinct network, account and transaction keys. Usable means a linked, usable Stage B reading. Adjudicated counts resolved disagreements. Agreement uses initial paired labels for usable exact cases before adjudication.", "",
              "| Asset | Discovered | Linked | Usable | Exact | Double labeled among exact | Adjudicated | Finalized exact | Initial pairs | Agreement | κ | Observation range (UTC) |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     for symbol, result in groups.items():
@@ -99,7 +126,7 @@ def report(windows, out):
                       "|---|" + "---:|" * len(labels)])
         for label in labels:
             lines.append("| " + label + " | " + " | ".join(str(matrix[label][k]) for k in labels) + " |")
-    immutable(out / "rq2.md", "\n".join(lines)+"\n")
+    immutable(out / f"{question}.md", "\n".join(lines)+"\n")
 
 
 if __name__ == "__main__":

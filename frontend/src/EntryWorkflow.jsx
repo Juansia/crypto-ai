@@ -39,6 +39,7 @@ function WalletRisk({ risk, result }) {
       {worst.stale && <p>Stored valuation is older or marked stale. The tier uses refreshed Kamino figures.</p>}
     </>}
     {available && Number.isFinite(ratio) && <p>{worst ? "Kamino headroom" : "Pool health factor"} {ratio.toFixed(4)}</p>}
+    {row?.reason && <p>{row.reason}</p>}
     {available && !risk.debt_free && boundary && <p>{boundary.replaceAll("_", " ")} · Liquidation boundary 1.0</p>}
     {risk.chain_time && <p className="text-xs text-ink-2">Chain time {risk.chain_time} · {risk.chain_age_seconds}s old at check</p>}
   </li>;
@@ -75,7 +76,7 @@ function Stage({ letter, title, max, points, current, children }) {
   </li>;
 }
 
-function Reconstruction({ item }) {
+function Reconstruction({ item, score }) {
   const audit = item.provenance;
   const trace = audit?.trace;
   const sol = item.network === "solana";
@@ -83,7 +84,9 @@ function Reconstruction({ item }) {
     audit?.ordered_instructions ? "Order verified" : item.archival_prestate ? "Manual archive" :
     item.pre_state_exact ? "Provider position" : audit ? "Incomplete" : "Awaiting replay";
   return <details className="border-t border-rule pt-2 break-words">
-    <summary className="cursor-pointer">{short(item.account)} · {label} · {item.review_final ? "Reviewed" : "Review pending"}</summary>
+    <summary className="cursor-pointer">{short(item.account)} · {label} · {item.review_final ? "Reviewed" : "Review pending"}
+      {score && <strong> · {score.points ?? "Pending"}/4</strong>}</summary>
+    {score && <p>{score.reason}</p>}
     <p className="break-all">{item.tx_hash}</p>
     <p>{sol ? "Slot" : "Block"} {item.slot ?? item.block ?? "unknown"} · Transaction index {audit?.tx_index ?? "unknown"}</p>
     {trace?.before && trace?.after && <>
@@ -125,9 +128,10 @@ export default function EntryWorkflow({ symbol }) {
   const storageKey = "entry-cohort-" + symbol;
   const [cohort, setCohort] = useState(() => (initial.get("entry") === symbol && initial.get("cohort")) || localStorage.getItem(storageKey));
   const [selection, setSelection] = useState(null);
-  const [policy, setPolicy] = useState("zones_v3");
+  const [policy, setPolicy] = useState("risk_v4");
   const [profile, setProfile] = useState("trading_agents");
-  const graded = policy === "graded_v2" || policy === "zones_v3";
+  const variable = policy === "risk_v4";
+  const graded = variable || policy === "graded_v2" || policy === "zones_v3";
   const proposed = policy === "proposed_v1";
   const [market, setMarket] = useState(null);
   const [result, setResult] = useState(null);
@@ -198,7 +202,7 @@ export default function EntryWorkflow({ symbol }) {
     <h2 className="text-2xl font-bold">{symbol} paper trade</h2>
     <p className="mt-1 text-sm text-ink-2">{ROUTES[symbol]}</p>
     <div className="mt-4 flex flex-wrap items-center gap-2">
-      <label>Entry policy <select disabled={!!status} value={policy} onChange={e => {setPolicy(e.target.value); setResult(null); setMarket(null); setError("");}}><option value="zones_v3">Zones v3 · Experimental</option><option value="graded_v2">Graded v2</option><option value="pilot_v1">Pilot v1 · Original</option><option value="proposed_v1">Proposed risk gate v1</option></select></label>
+      <label>Entry policy <select disabled={!!status} value={policy} onChange={e => {setPolicy(e.target.value); setResult(null); setMarket(null); setError("");}}><option value="risk_v4">Risk scoring v4 · Experimental</option><option value="zones_v3">Zones v3 · Experimental</option><option value="graded_v2">Graded v2</option><option value="pilot_v1">Pilot v1 · Original</option><option value="proposed_v1">Proposed risk gate v1</option></select></label>
       <DebateMode value={profile} disabled={!!status} onChange={value => {
         setProfile(value); setResult(null); setMarket(null); setError("");
       }} />
@@ -209,7 +213,7 @@ export default function EntryWorkflow({ symbol }) {
     {error && <p role="alert" className="mt-3 text-sm text-critical">{error}</p>}
     <ol aria-label="Analysis stages" className="mt-6 grid gap-3 lg:grid-cols-3">
       <Stage letter="A" title="Market analysis" max={proposed ? null : 50} points={graded ? market?.market_grade?.points : result?.market_points} current={status.startsWith("A ·")}>
-        {graded ? <MarketGrade grade={market?.market_grade} version={policy} /> :
+        {graded ? <MarketGrade grade={result?.market_grade ?? market?.market_grade} version={variable ? "zones_v3" : policy} /> :
           <p className="font-semibold">{proposed ? "Approve required for entry" : "Approve 50 · Reduce 35 · Reject 0"}</p>}
         {market && <p>Risk manager verdict · {market.trade_decision ?? "Unavailable"}</p>}
         {levels && <p>Reference {usd(levels.reference_entry)} · Stop {usd(levels.stop_loss)} · Target {usd(levels.take_profit)}</p>}
@@ -224,32 +228,38 @@ export default function EntryWorkflow({ symbol }) {
             <p>{market.eth_prediction.quote.ticker} · observed {market.eth_prediction.observed_at}</p>
           </> : <p>{market.eth_prediction.status === "unavailable" ? "Feed unavailable." : "No eligible two-sided quote within the paper-trade horizon."}</p>}
         </div>}
+        {market?.lending?.counts && <p>Debate evidence · {market.lending.counts.usable_wallets} usable wallet reads
+          from {market.lending.counts.linked_cases} linked cases. Exact pre-states · {market.lending.counts.exact_pre_states ?? "unavailable"}.
+          Recent leverage flags · {market.lending.counts.leverage_flags ?? "unavailable"} ({market.lending.counts.leverage_assessed} assessed).</p>}
         {market?.risk_notes && <p>Risk manager · {market.risk_notes}</p>}
         <RiskReview review={market?.risk_review} />
         {market?.error && <p className="break-words text-critical">{market.error}</p>}
         <TokenUsage usage={market?.token_usage} />
       </Stage>
       <Stage letter="B" title="Wallet risk" max={proposed ? null : 30} points={result?.wallet_points} current={status.startsWith("B ·")}>
-        <p className="font-semibold">{proposed ? "All five accounts must be low risk or verified debt-free" : "6 points per low-risk or verified debt-free account"}</p>
+        <p className="font-semibold">{variable ? "0–6 points per wallet" : proposed ? "All five accounts must be low risk or verified debt-free" : "6 points per low-risk or verified debt-free account"}</p>
+        {variable && <p>Points rise with the health ratio from 1 to 2. Debt-free wallets earn 6. Elevated risk caps points at 3. High risk blocks entry.</p>}
         {selection && <p>{cases.length} / 5 accounts linked{result && ` · ${result.usable_wallets} / 5 usable wallet reads`}</p>}
         {selection && <p>{selection.message || selection.reason || selection.error}</p>}
         {!!selection?.wallets?.length && <>
           <p className="mt-2 text-xs text-ink-2">These readings cover the selected lending accounts in this pool. Chain time does not establish the age of each oracle price. Ratios are rounded for display.</p>
           <ul className="mt-2">{selection.wallets.map((risk, i) =>
             <WalletRisk key={i} risk={risk} result={result} />)}</ul>
+          {result?.freshness_warning && <p role="alert">Wallet readings expired during debate. Stage A used {result.freshness_warning.debated_usable} usable readings. Scoring retained {result.freshness_warning.decision_usable}. Refresh the cohort before relying on this result.</p>}
           {result && result.usable_wallets !== 5 && <p>Stage B is incomplete. All five distinct accounts need usable readings.</p>}
         </>}
       </Stage>
       <Stage letter="C" title="Transaction reconstruction" max={proposed ? null : 20} points={result?.coverage_points} current={status.startsWith("C ·")}>
-        <p className="font-semibold">{proposed ? "Five finalized exact reviews required" : "4 points per exact pre-transaction position with a final label"}</p>
+        <p className="font-semibold">{variable ? "0–4 points per verified transaction" : proposed ? "Five finalized exact reviews required" : "4 points per exact pre-transaction position with a final label"}</p>
+        {variable && <p>Liquidation headroom earns up to 1 point before the transaction and 3 after it. Debt-free positions earn full credit. The subtotal includes completed cases only.</p>}
         {selection && <p>{cases.filter(c => c.provenance?.state_status === "exact").length} verified replays · {cases.filter(c => c.review_final).length} final reviews</p>}
         {result && <p>{result.reviewed_cases} / 5 cases meet both requirements.</p>}
         {(cohort || selection?.discovery_id) && <>
           <button className={button} disabled={!!status} onClick={() => run("replay")}>Reconstruct five transactions</button>
           <p>Saves a review set. Earlier sets stay available by ID. Changed evidence needs fresh reviews.</p>
         </>}
-        {!proposed && !cohort && selection?.discovery_id && <button className={button} disabled={!!status} onClick={() => run("freeze")}>Freeze without replay</button>}
-        {cases.map(item => <Reconstruction key={item.case_id} item={item} />)}
+        {!variable && !proposed && !cohort && selection?.discovery_id && <button className={button} disabled={!!status} onClick={() => run("freeze")}>Freeze without replay</button>}
+        {cases.map(item => <Reconstruction key={item.case_id} item={item} score={result?.history_breakdown?.[item.case_id]} />)}
         {cohort && <>
           <p>Frozen cohort {cohort.slice(0, 8)}</p>
           <div className="flex flex-wrap gap-3">{["label-A", "label-B", "adjudicate"].map((page, index) =>
@@ -262,7 +272,8 @@ export default function EntryWorkflow({ symbol }) {
     </ol>
     <div id="entry-decision" className="mt-4 rounded-lg bg-ink p-5 text-surface" aria-live="polite">
       <h3 className="text-xl font-bold">{result ? proposed ? result.decision + " · " + result.review_coverage + "% review coverage" : result.decision + " · " + (result.score == null ? "Score withheld" : result.score + " / 100 entry points") : "Paper-entry decision"}</h3>
-      {!proposed && <p className="mt-1 text-sm">Entry requires at least {result?.threshold ?? 80}/100 points. {graded && "A rejection always means WAIT. "} Scoring requires a market verdict and valid price levels, five usable wallet reads, and at least one historical case with an exact position and a final review.</p>}
+      {variable && <p className="mt-1 text-sm">Entry requires manager approval, valid trade levels, at least 80/100, five usable wallets and five verified final reviews. High current risk, liquidation, unresolved risk or insufficient evidence forces WAIT.</p>}
+      {!variable && !proposed && <p className="mt-1 text-sm">Entry requires at least {result?.threshold ?? 80}/100 points. {graded && "A rejection always means WAIT. "} Scoring requires a market verdict and valid price levels, five usable wallet reads, and at least one historical case with an exact position and a final review.</p>}
       {result?.decision === "ENTER" && Number.isFinite(market?.paper_plan?.allocation_pct) && <p className="mt-2">Paper allocation {market.paper_plan.allocation_pct.toFixed(2)}%</p>}
       {result?.missing.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm">{result.missing.map(item => <li key={item}>{item}</li>)}</ul>}
       {result?.error && result.error !== selection?.error && <p className="mt-1 text-sm">{result.error}</p>}

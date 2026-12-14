@@ -58,6 +58,13 @@ def restore(specialists: dict, report: dict, debate: list | None = None) -> dict
         texts |= {f"round{turn['round']}.{side}": turn[side] for side in ("bull", "bear")}
     texts |= {key: report[key] for key in REPORT if key in report}
     removed = list(report["ungrounded"])
+    if report.get("audit_diffs"):
+        removed = removed[:-len(report["audit_diffs"])]
+        # Published notes withhold rejected passages. Keep those holes explicit
+        # so they cannot consume another field's final-gate value.
+        for field, count in report.get("narrative_masks", {}).items():
+            if field in texts:
+                texts[field] = texts[field].replace(REDACTED, "[masked in role audit]", count)
     if sum(text.count(REDACTED) for text in texts.values()) != len(removed):
         raise ValueError(f"{REDACTED} markers do not match the {len(removed)} removed figures")
     restored = {}
@@ -89,7 +96,7 @@ def _facts_with_paths(obj, path: str = "") -> list[tuple[str, float]]:
 def _nearest(stated: float, facts: list[tuple[str, float]]) -> str:
     if not facts:
         return ""
-    path, value = min(facts, key=lambda fact: abs(abs(fact[1]) - stated) / max(abs(fact[1]), stated, 1e-9))
+    path, value = min(facts, key=lambda fact: abs(abs(float(fact[1])) - float(stated)) / max(abs(float(fact[1])), float(stated), 1e-9))
     return f"{path} = {value:,.12g}"
 
 

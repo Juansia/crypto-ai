@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .engines.verify import check, fact_values
+from .engines.verify import check, fact_values, timestamp_field
 from .stage_a_artifacts import leaves
 from .engines.financial_checks import screen
 
@@ -35,8 +35,8 @@ class View(Strict):
 
 
 class Headline(Strict):
-    index: int
-    score: int = Field(ge=0,le=10)
+    index: int = Field(strict=True, ge=0)
+    score: int = Field(strict=True, ge=0,le=10)
     label: Stance
 
 
@@ -114,11 +114,13 @@ def checked(raw, evidence, manifest, *, financial=False):
                         units = {str(meta.get(k,"")).casefold() for k in ("unit","observation_interval")} - {"","unknown","text","point"}
                         if units and not any(u in scope for u in units):
                             valid = False
-                    values = [fields[p] for p in paths if p in fields and type(fields[p]) in (int,float)] if valid else []
+                    values = [fields[p] for p in paths if p in fields and type(fields[p]) in (int,float)
+                              and not timestamp_field(p.split(".")[-1])] if valid else []
                     text, reasons = screen(c["claim_text"], fields, paths) if financial else (c["claim_text"], [])
-                    text, bad = check(text,values,evidence=evidence,require_cited_value=True)
+                    text, bad = check(text,values,evidence=evidence,require_cited_value=True,cited_paths=paths)
+                    valid = valid and not bad
                     if financial:
-                        valid = (valid and bool(paths) and bool(text.strip()) and not bad and not reasons
+                        valid = (valid and bool(paths) and bool(text.strip()) and not reasons
                                  and "[unverified]" not in text)
                     if not valid:
                         text = "[unverified]"
@@ -137,7 +139,7 @@ def checked(raw, evidence, manifest, *, financial=False):
         if isinstance(obj,str):
             screened, reasons = screen(obj, fields, cited) if financial and cited is not None else (obj, [])
             text,bad = check(screened,allowed if allowed is not None else fact_values(evidence),evidence=evidence,
-                             require_cited_value=allowed is not None)
+                             require_cited_value=allowed is not None,cited_paths=cited)
             if bad or reasons:
                 diff.append({"path":path,"raw":obj,"checked":text,"reason":" / ".join(reasons) or "Unsupported figure"})
             return text

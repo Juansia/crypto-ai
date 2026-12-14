@@ -16,12 +16,13 @@ researchers and the risk manager are told how to use them.
 """
 import asyncio
 import json
+import math
 
 from . import question_scope
 from .debate_evidence import DebateEvidence
 from .engines import paper
 from .debate_context import compact_json, debate_argument, debate_panel
-from .engines.verify import fact_values, gate
+from .engines.verify import fact_values, gate, REDACTED
 
 STANCES = ("bullish", "bearish", "neutral")
 
@@ -131,19 +132,24 @@ REVIEWERS = {
     "conservative": "Stress the downside, failed support, volatility and missing data. Identify the most credible loss scenario.",
     "neutral": "Compare both cases. Check timeframe conflicts, nearby resistance and repeated evidence. Explain whether waiting resolves uncertainty.",
 }
+LENDING_RULE = ("Use lending counts only for the selected cohort. Describe values as 'linked cases: N', "
+                "'usable wallets: N', 'high-risk wallets: N', 'exact pre-states: N', "
+                "'distress cases: N', 'leverage assessed: N' or 'leverage flags: N'. Cite the corresponding lending field. "
+                "Null means unavailable. Leverage flags are rule-derived. Discuss whether coverage "
+                "or risk changes the proposal. Never infer a market-wide rate or a final review label.")
 REVIEW_RULES = """
 Assess the daily long over up to seven days. Four-hour observations are context.
 Treat previous opinions as hypotheses. Check them against FACTS. Distinguish a live
 zone test from a confirmed close. Identify missing data without guessing. Use only
-the supplied levels. Code owns sizing and the final paper entry checks. Never claim
-wallet or historical review results. Give at least one verifiable claim with a
+the supplied levels. Code owns sizing and the final paper entry checks. Use only supplied wallet observations. Give at least one verifiable claim with a
 nonempty FACTS leaf path and its exact value and unit or window. Keep each field concise."""
 
 
-async def review_debate(chat, context, instructions, evidence_log):
+async def review_debate(chat, context, instructions, evidence_log, view):
     lead = await chat("Research lead. Reconcile both rebuttals. Give the best supported thesis, "
                       "the strongest unresolved objection and an observable invalidation condition."
-                      + instructions, context, ("thesis", "unresolved", "invalidation"))
+                      + instructions, context, ("thesis", "unresolved", "invalidation"),
+                      stage="research_lead", evidence=view)
     # audited() has already checked citations and masked unsupported narrative figures.
     brief = {k: lead[k] for k in ("thesis", "unresolved", "invalidation")}
     review_input = context + "\n\nRESEARCH LEAD:\n" + compact_json(brief)
@@ -153,7 +159,7 @@ async def review_debate(chat, context, instructions, evidence_log):
         reply = await chat(role + " risk reviewer. " + focus +
                            " Challenge the research lead. Give a recommendation (approve, reduce or reject), "
                            "your rationale and an observable early warning. Any verdict is allowed."
-                           + instructions, review_input, ("recommendation", "rationale", "warning"), reviewer=role)
+                           + instructions, review_input, ("recommendation", "rationale", "warning"), stage="review_" + role, evidence=view)
         return {k: reply[k] for k in ("recommendation", "rationale", "warning")}
 
     replies = await asyncio.gather(*(assess(*item) for item in REVIEWERS.items()), return_exceptions=True)
@@ -203,6 +209,11 @@ def _stance(value) -> str:
     return value if value in STANCES else "neutral"
 
 
+def _confidence(value):
+    value = str(value).strip().lower()
+    return value if value in ("low", "medium", "high") else "low"
+
+
 def _clean_panel(panel: dict, headline_count: int) -> dict:
     """Keep only what the UI shows, with stances and scores forced into range."""
     clean = {}
@@ -213,13 +224,13 @@ def _clean_panel(panel: dict, headline_count: int) -> dict:
     clean["headlines"] = [
         {"index": h["index"], "score": max(0, min(10, round(h["score"]))), "label": _stance(h.get("label"))}
         for h in scores
-        if isinstance(h, dict) and isinstance(h.get("index"), int) and 0 <= h["index"] < headline_count
-        and isinstance(h.get("score"), (int, float))
+        if isinstance(h, dict) and type(h.get("index")) is int and 0 <= h["index"] < headline_count
+        and type(h.get("score")) in (int, float) and math.isfinite(h["score"])
     ]
     return clean
 
 
-async def _panel(chat, view: dict, values: list[float], *, compact=False, evidence=None, question=None, reviewed=False) -> tuple[dict, list[str]]:
+async def _panel(chat, view: dict, values: list[float], *, compact=False, evidence=None, question=None, reviewed=False, debate=False) -> tuple[dict, list[str]]:
     encode = compact_json if compact else json.dumps
     prompt = SPECIALISTS.replace("two or three sentences", "one short sentence") if compact else SPECIALISTS
     if question is not None:
@@ -232,6 +243,8 @@ protocol activity from derivatives positioning. Sentiment checks whether dated n
 concerns the asset. Use neutral when your domain lacks directional evidence and say what is
 missing. Do not reuse a market mood reading as independent news. Give a supporting observation
 and the strongest limitation in up to two short sentences per role. Cite exact FACTS paths."""
+    if "lending" in view:
+        prompt += "\n" + LENDING_RULE
     if view.get("zones", {}).get("state"):
         prompt += "\nUse zones for nearby support and resistance. Technical support/resistance fields are wider 30-candle extremes. Respect the reported confirmation state."
     if "eth_prediction" in view:
@@ -242,12 +255,14 @@ and the strongest limitation in up to two short sentences per role. Cite exact F
         prompt += "\nThe news feed is unavailable. Return an empty headlines array and ground sentiment only in the supplied market mood."
     query = f"QUESTION: {question}\n\n" if question is not None else ""
     panel = await chat(prompt, query + "FACTS:\n" + encode(view),
-                       ("macro", "technical", "onchain", "sentiment", "headlines"))
+                       ("macro", "technical", "onchain", "sentiment", "headlines"),
+                       **({"stage": "panel", "evidence": view} if debate else {}))
     return gate(_clean_panel(panel, len(view["headlines"])), values, evidence=evidence)
 
 
 async def run(chat, facts: dict, question: str, *, scope_symbol=None):
     """Yield ("specialists", panel) then ("synthesis", report). `chat(system, user, required_keys)` returns a dict."""
+    question = " ".join(question.split())
     chat = question_scope.restrict(chat, scope_symbol)
     view = llm_view(facts)
     values = fact_values(view)
@@ -261,7 +276,7 @@ async def run(chat, facts: dict, question: str, *, scope_symbol=None):
         ("bull_case", "bear_case", "verdict", "confidence", "answer"),
     )
     report = {"bull_case": str(report["bull_case"]), "bear_case": str(report["bear_case"]),
-              "verdict": _stance(report["verdict"]), "confidence": str(report["confidence"]).lower(),
+              "verdict": _stance(report["verdict"]), "confidence": _confidence(report["confidence"]),
               "answer": str(report["answer"])}
     report, bad_report = gate(report, values)
     yield "synthesis", {**report, "ungrounded": bad_panel + bad_report}
@@ -273,7 +288,8 @@ def _plan(view: dict) -> dict:
 
 
 async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = False,
-                     profile: str = "baseline", compressor=None, checkpoint=None, temperature=.2, scope_symbol=None):
+                     profile: str = "baseline", compressor=None, checkpoint=None, temperature=.2, scope_symbol=None,
+                     financial=None, require_lending=None, legacy_replay=False):
     """Yield ("specialists", panel), ("debate", round) for each round, then ("synthesis", report).
 
     When `facts` has an "analogues" key, the researchers and the risk manager are told how to use it.
@@ -291,10 +307,11 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
     use_model = profile in ("compact", "combined") and compressor is not None
     view = llm_view(facts)
     evidence_log = DebateEvidence(view, facts["stage_a"]["field_manifest"]) if reviewed else None
-    chat = question_scope.restrict(audited(chat, facts, profile, checkpoint, temperature, evidence_log), scope_symbol)
-    if reviewed:
-        # Keep user text on one line so it cannot supply a second FACTS block.
-        question = " ".join(question.split())
+    audit_diffs = {}
+    chat = question_scope.restrict(audited(chat, facts, profile, checkpoint, temperature, evidence_log,
+                                          audit_diffs=audit_diffs, financial=financial, require_lending=require_lending,
+                                          legacy_replay=legacy_replay), scope_symbol)
+    question = " ".join(question.split())
     evidence = view if economy or reviewed or profile in ("grounded", "combined") else None
     values = fact_values(view)
     memory = f"\n\n{ANALOGUES}" if "analogues" in view else ""
@@ -303,7 +320,7 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
     panel_view = {key: value for key, value in view.items() if key != "analogues"}
     panel, bad = await _panel(chat, panel_view, fact_values(panel_view) if evidence is not None else values,
                               compact=compact, evidence=panel_view if evidence is not None else None,
-                              question=question if economy or reviewed else None, reviewed=reviewed)
+                              question=question if economy or reviewed else None, reviewed=reviewed, debate=True)
     yield "specialists", panel
 
     shared_panel = panel
@@ -314,7 +331,7 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
     if economy:
         # The panel already interpreted the headlines. Preserve exact daily levels and both
         # timeframes in the debate brief. The judge independently checks the original snapshot.
-        brief = {key: view[key] for key in ("symbol", "as_of", "headlines_status", "analogues", "kalshi", "eth_prediction", "zones") if key in view}
+        brief = {key: view[key] for key in ("symbol", "as_of", "headlines_status", "analogues", "kalshi", "eth_prediction", "zones", "lending") if key in view}
         brief["technical"] = {frame: {k: row.get(k) for k in ("trend", "rsi_14", "macd_state", "entry", "stop_loss", "take_profit")}
                               for frame, row in view["technical"].items()}
         views = {role: section for role, section in shared_panel.items() if role != "headlines"}
@@ -329,12 +346,15 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
                         'answer the strongest opposing point. JSON {"argument":"one sentence, at most 35 words"}.')
         bull_role = "Bullish Researcher: argue for the asset. " + instructions
         bear_role = "Bearish Researcher: argue against the asset. " + instructions
+    if "lending" in view:
+        memory += "\n" + LENDING_RULE
     if "kalshi" in view:
         memory += "\n" + KALSHI_RULE
     if "eth_prediction" in view:
         memory += "\n" + ETH_PREDICTION_RULE
     if reviewed:
         context += "\n\nREFERENCE ENTRY RELATIVE TO SMA20 BY FRAME:\n" + encode(evidence_log.comparisons)
+        judge_base = context
         context += "\nSPECIALIST CITATION PATHS:\n" + encode(evidence_log.paths())
         memory += ("\nConsider the seven-day daily long. Distinguish nearby zones from wider extremes "
                    "and pending moves from confirmed closes. In rebuttal identify the strongest opposing "
@@ -346,10 +366,11 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
     rounds = []
     for number in range(1, ROUNDS + 1):
         def argue(system, own, opponent):
+            role = {"stage": f"r{number}_{own}", "evidence": brief if economy else view}
             if not rounds:
-                return chat(system, context, ("argument",))
+                return chat(system, context, ("argument",), **role)
             return chat(system, f"{rebuttal_context or context}\n\nYOUR ROUND {number - 1}:\n{rounds[-1][own]}"
-                                f"\n\nOPPONENT ROUND {number - 1}:\n{rounds[-1][opponent]}", ("argument",))
+                                f"\n\nOPPONENT ROUND {number - 1}:\n{rounds[-1][opponent]}", ("argument",), **role)
 
         # Let both concurrent requests finish so even a failed note has complete usage accounting.
         replies = await asyncio.gather(argue(bull_role + memory, "bull", "bear"),
@@ -388,12 +409,14 @@ In risk_notes identify the observation that decided the debate, the strongest co
 and what observable change would invalidate the thesis. Leave allocation and fill arithmetic to code.""")
         levels = {"1d": levels["1d"]}
     judge_context = snapshot + "\n\nSPECIALISTS:\n" + encode(shared_panel) if economy else context
+    if reviewed:
+        judge_context = judge_base
     judge_context += f"\n\nDEBATE:\n{encode(rounds)}\n\nTRADE PLAN:\n{encode(levels)}"
     required = ("bull_case", "bear_case", "verdict", "confidence", "answer", "trade_decision", "risk_notes")
     if reviewed:
         yield "review_progress", {"message": "Research lead and three risk reviewers are assessing the debate."}
         judge_context += "\nDEBATE CITATION PATHS:\n" + encode(evidence_log.paths())
-        review = await review_debate(chat, judge_context, "\n" + RULES + REVIEW_RULES + memory, evidence_log)
+        review = await review_debate(chat, judge_context, "\n" + RULES + REVIEW_RULES + memory, evidence_log, view)
         yield "review_progress", {"message": "Risk manager is weighing the reviews."}
         judge_context += "\n\nADVISORY REVIEWS:\n" + encode(review)
         judge_context += "\nREVIEW CITATION PATHS:\n" + encode({
@@ -410,12 +433,12 @@ and reconsider_if (what observable change would alter your decision). Explain an
 override of a rejection. Separate directional outlook from permission to risk capital.
 Reject an invalid daily plan. Answer the user's question without claiming final entry."""
         required += ("disagreement", "reconsider_if")
-    report = await chat(risk_prompt, judge_context, required)
+    report = await chat(risk_prompt, judge_context, required, stage="risk_manager", evidence=view)
     if reviewed:
         review.update(disagreement=report["disagreement"], reconsider_if=report["reconsider_if"])
     decision = str(report["trade_decision"]).lower()
     report = {"bull_case": str(report["bull_case"]), "bear_case": str(report["bear_case"]),
-              "verdict": _stance(report["verdict"]), "confidence": str(report["confidence"]).lower(),
+              "verdict": _stance(report["verdict"]), "confidence": _confidence(report["confidence"]),
               "answer": str(report["answer"]),
               "trade_decision": decision if decision in DECISIONS else "reject",  # an unreadable decision is a no
               "risk_notes": str(report["risk_notes"])}
@@ -424,9 +447,11 @@ Reject an invalid daily plan. Answer the user's question without claiming final 
         report["risk_review"], flagged = gate(review, values, evidence=evidence)
         report["risk_review"]["evidence"] = evidence_log.export()
         found += flagged
+    if paper_mode:
         plan = paper.debate_plan(view["technical"]["1d"], report["trade_decision"])
+        report["paper_plan"] = plan
         if plan["status"] == "unavailable":
-            report["risk_review"]["manager_proposal"] = report["trade_decision"]
+            report.get("risk_review", report)["manager_proposal"] = report["trade_decision"]
             report.update(trade_decision="reject", risk_notes=plan["reason"], confidence="low",
                           answer="The daily paper setup is unavailable. " + plan["reason"])
     report["debate_profile"] = profile
@@ -436,6 +461,24 @@ Reject an invalid daily plan. Answer the user's question without claiming final 
         report["context_format"] = "llmlingua2" if use_model else "compact"
     else:
         report["context_format"] = "original"
-    if paper_mode:
-        report["paper_plan"] = paper.debate_plan(view["technical"]["1d"], report["trade_decision"])
-    yield "synthesis", {**report, "ungrounded": bad + found}
+    # Keep rejected text in the private checkpoint. Public summaries identify the source of each mask.
+    flags = []
+    narrative_masks = {}
+    removed_figures = 0
+    for stage, changes in sorted(audit_diffs.items()):
+        for change in changes:
+            field = change["path"].removeprefix("note.")
+            flags.append(f"{stage}.{field}: {change['reason']}")
+            if stage == "panel" and field.endswith(".analysis"):
+                key = field
+            elif stage.startswith(("r1_", "r2_")) and field == "argument":
+                key = "round" + stage[1] + "." + stage[3:]
+            elif stage == "risk_manager" and field in ("bull_case", "bear_case", "answer", "risk_notes"):
+                key = field
+            else:
+                continue
+            narrative_masks[key] = change["checked"].count(REDACTED)
+            removed_figures += max(0, len(fact_values(change["raw"])) - len(fact_values(change["checked"])))
+    if flags:
+        report.update(audit_diffs=flags, narrative_masks=narrative_masks, audit_removed_figures=removed_figures)
+    yield "synthesis", {**report, "ungrounded": bad + found + flags}

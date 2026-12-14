@@ -5,6 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from app import entry
+from app.stage_a_artifacts import write as replace_status
 from app.stage_c_evidence import BOOK, SCHEMA, canonical, digest, immutable
 from experiments import annotation
 
@@ -42,7 +43,7 @@ def export(symbol, cohort, folder, timestamp):
     write(folder / "tasks.json", tasks)
     write(folder / "argilla.json", {
         "guidelines": "\n\n".join(f"{key} — {source['codebook'][key]}" for key in classes)
-                      + "\n\nFor distress, enter one exact ID from distress_citations.",
+                      + "\n\nFor distress, enter one exact ID from distress_citations. For UNRESOLVED_RISK, describe the supporting evidence in reason.",
         "labels": list(classes),
         "records": [{"id": task["data"]["packet_hash"], "fields": task["data"]} for task in tasks],
     })
@@ -52,11 +53,35 @@ def export(symbol, cohort, folder, timestamp):
     for key in classes:
         ET.SubElement(choices, "Choice", value=key)
         ET.SubElement(view, "Header", value=f"{key}: {source['codebook'][key]}")
-    ET.SubElement(view, "Header", value="For distress, enter one exact ID from distress_citations.")
+    ET.SubElement(view, "Header", value="For distress, enter one exact ID from distress_citations. For UNRESOLVED_RISK, describe the supporting evidence in reason.")
     ET.SubElement(view, "TextArea", name="evidence_citation", toName="packet", rows="1")
+    ET.SubElement(view, "TextArea", name="reason", toName="packet", rows="3")
     immutable(folder / "label_config.xml", ET.tostring(view, encoding="unicode"))
     write(folder / "manifest.json", {"schema_version": SCHEMA, "codebook_version": BOOK, "symbol": symbol,
                                       "cohort": cohort, "observed_at": entry.timestamp(timestamp).isoformat(), "packets": hashes})
+
+
+def prepare_review(pilot, out):
+    """Prepare full rounds containing at least one exact case without changing the archived pilot."""
+    manifests = sorted(pilot.glob("*/review/manifest.json"))
+    if not manifests:
+        raise ValueError("No archived cohort manifests found")
+    cohorts = []
+    for path in manifests:
+        manifest, (cases, _, _), _ = inputs(path.parent)
+        symbol = manifest["symbol"]
+        if symbol != path.parent.parent.name:
+            raise ValueError("Archive directory and manifest symbol differ")
+        exact = sum(case["entry_case"]["provenance"]["state_status"] == "exact" for case in cases)
+        # Imports require a submission for the entire frozen round.
+        prepared = len(cases) if exact else 0
+        if prepared:
+            export(symbol, manifest["cohort"], out / symbol, manifest["observed_at"])
+        cohorts.append({"symbol": symbol, "cohort": manifest["cohort"], "linked": len(cases),
+                        "exact": exact, "prepared": prepared, "deferred": len(cases) - prepared})
+    totals = {key: sum(row[key] for row in cohorts) for key in ("linked", "exact", "prepared", "deferred")}
+    write(out / "review_index.json", {"cohorts": cohorts, "totals": totals})
+    return totals
 
 
 def argilla_reviews(records, identity):
@@ -83,6 +108,13 @@ def argilla_reviews(records, identity):
     return rows
 
 
+def normalize(label):
+    if not isinstance(label, str):
+        raise ValueError("Expected a single review label")
+    label = label.strip().upper()
+    return "INSUFFICIENT" if label == "INSUFFICIENT_EVIDENCE" else label
+
+
 def import_file(folder, role, path, argilla_user=None):
     manifest, state, db = inputs(folder)
     raw = load(path)
@@ -102,12 +134,21 @@ def import_file(folder, role, path, argilla_user=None):
             if person is None:
                 raise ValueError("Missing Label Studio identity")
             people.add(str(person))
-            values = {r["from_name"]: r["value"] for r in a["result"]}
-            label, = values["intent"]["choices"]
+            values = {}
+            for item in a.get("result", []):
+                name = item.get("from_name")
+                if name in values or not isinstance(item.get("value"), dict):
+                    raise ValueError("Duplicate or invalid Label Studio response")
+                values[name] = item["value"]
+            choices = values.get("intent", {}).get("choices")
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise ValueError("Expected exactly one Label Studio intent")
+            label = choices[0]
             data = task["data"]
             if digest(json.loads(data["evidence"])) != data["packet_hash"]:
                 raise ValueError("Edited Label Studio evidence")
-            rows.append({**data, "label": label, "evidence_citation": "\n".join(values.get("evidence_citation", {}).get("text", []))})
+            rows.append({**data, "label": label, "evidence": "\n".join(values.get("reason", {}).get("text", [])),
+                         "evidence_citation": "\n".join(values.get("evidence_citation", {}).get("text", []))})
         if len(people) != 1:
             raise ValueError("One reviewer identity per export required")
         identity, = people
@@ -118,11 +159,15 @@ def import_file(folder, role, path, argilla_user=None):
         cid = row["case_id"]
         if cid in reviews or manifest["packets"].get(cid) != row["packet_hash"] or row["cohort"] != manifest["cohort"]:
             raise ValueError("Duplicate, unknown or stale packet")
-        label = row["label"].strip().upper()
-        if label == "INSUFFICIENT_EVIDENCE":
-            label = "INSUFFICIENT"
-        reviews[cid] = {"label": label, "evidence": row.get("evidence", "") if not isinstance(raw, list) else "",
-                        "evidence_citation": row.get("evidence_citation", "").strip()}
+        label = normalize(row["label"])
+        reason = row.get("evidence", "")
+        if not isinstance(reason, str) or (label == "UNRESOLVED_RISK" and not reason.strip()):
+            raise ValueError("Describe the evidence supporting unresolved risk")
+        citation = row.get("evidence_citation")
+        if citation is not None and not isinstance(citation, str):
+            raise ValueError("Invalid evidence citation")
+        reviews[cid] = {"label": label, "evidence": reason,
+                        "evidence_citation": (citation or "").strip()}
     if not isinstance(identity, (str, int)) or isinstance(identity, bool) or not str(identity).strip():
         raise ValueError("Missing reviewer identity")
     annotation.import_submission(role, str(identity).strip(), reviews, *state, path=db)
@@ -131,8 +176,8 @@ def import_file(folder, role, path, argilla_user=None):
 def status(folder):
     manifest, state, db = inputs(folder)
     ev = annotation.evaluation(*state, path=db)
-    pending, final, initial = [], {}, ev["initial_labels"]
-    if initial:
+    pending, final, initial = [], {}, ev["initial_labels"] or {}
+    if initial and all(set(initial.get(role, {})) == set(manifest["packets"]) for role in annotation.REVIEWERS):
         submitted = {
             role: {c["id"]: c for c in annotation.reviewer_view(role, *state, path=db)["cases"]}
             for role in annotation.REVIEWERS
@@ -155,17 +200,22 @@ def publish_status(folder, out):
     manifest, _, _ = inputs(folder)
     ev, queue, final = status(folder)
     head = {k: manifest[k] for k in ("cohort", "schema_version", "codebook_version", "observed_at")}
-    write(out / "adjudication_queue.json", {**head, "status": ev["status"], "cases": queue})
-    write(out / "finalized_cases.json", {**head, "submitted": ev["submitted"], "cases": final})
-    if ev["initial_labels"]:
-        _, state, db = inputs(folder)
-        report = annotation.adjudicator_view(*state, path=db)["agreement"]
-        write(out / "agreement.json", {**head, "basis": "initial submissions", **report})
+    head.update(status=ev["status"], round_id=ev["round_id"], fingerprint=ev["fingerprint"])
+    replace_status(out / "adjudication_queue.json", {**head, "cases": queue})
+    replace_status(out / "finalized_cases.json", {**head, "submitted": ev["submitted"], "cases": final})
+    initial = ev["initial_labels"] or {}
+    left, right = (initial.get(role, {}) for role in annotation.REVIEWERS)
+    _, state, _ = inputs(folder)
+    report = annotation.agreement([(left[k], right[k]) for k in left.keys() & right.keys()], state[1])
+    replace_status(out / "agreement.json", {**head, "basis": "initial submissions", **report})
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("prepare-review", help="Prepare exact cohorts from an archived pilot")
+    p.add_argument("pilot", type=Path)
+    p.add_argument("out", type=Path)
     p = sub.add_parser("export")
     for key in ("symbol", "cohort", "observed_at"):
         p.add_argument(key)
@@ -180,6 +230,9 @@ def main(argv=None):
             p.add_argument("file", type=Path)
         p.add_argument("out", type=Path)
     a = parser.parse_args(argv)
+    if a.action == "prepare-review":
+        print(json.dumps(prepare_review(a.pilot, a.out), sort_keys=True))
+        return
     if a.action == "export":
         return export(a.symbol, a.cohort, a.folder, a.observed_at)
     if a.action == "import":
@@ -190,10 +243,20 @@ def main(argv=None):
         if doc["cohort"] != manifest["cohort"]:
             raise ValueError("Wrong cohort for adjudication")
         round_id = annotation.evaluation(*state, path=db)["round_id"]
+        ids = [c["case_id"] for c in doc["cases"]]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate adjudication case")
         for c in doc["cases"]:
-            if c["packet_hash"] != manifest["packets"][c["case_id"]]:
+            if c["case_id"] not in manifest["packets"] or c["packet_hash"] != manifest["packets"][c["case_id"]]:
                 raise ValueError("Stale adjudication")
-            annotation.adjudicate(round_id, c["case_id"], c["label"].upper(), c["adjudication_reason"],
+            for field in ("adjudication_reason", "adjudicator"):
+                if not isinstance(c.get(field), str) or not c[field].strip():
+                    raise ValueError(f"Missing {field} for {c['case_id']}")
+            c["label"] = normalize(c.get("label"))
+            if c["label"] not in state[1]:
+                raise ValueError("Invalid adjudication label")
+        for c in doc["cases"]:
+            annotation.adjudicate(round_id, c["case_id"], c["label"], c["adjudication_reason"],
                                   c["adjudicator"], *state, path=db, evidence_citation=c.get("evidence_citation"))
     publish_status(a.folder, a.out)
 

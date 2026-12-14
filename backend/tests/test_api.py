@@ -27,6 +27,15 @@ def client(monkeypatch):
         async def scoped_stub(system, user, required):
             if required == ("allowed",):
                 return {"allowed": True}
+            from app.stage_a_roles import active_role
+            if active_role.get() is not None:
+                from test_risk_review import response
+                reply = response(active_role.get()[1]["stage"])
+                if "trade_decision" in reply:
+                    reply.pop("disagreement")
+                    reply.pop("reconsider_if")
+                    reply["verdict"] = "bearish"
+                return reply
             return await stub_chat(system, user, required)
         main.app.state.chat = scoped_stub
         yield test_client

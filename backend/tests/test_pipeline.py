@@ -88,7 +88,7 @@ async def debate(chat=stub_chat):
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     async with fake_http() as http:
         payload = await facts.build(http, redis, "ETH")
-    return [stage async for stage in pipeline.run_debate(chat, payload, "Should I buy ETH?")]
+    return [stage async for stage in pipeline.run_debate(chat, payload, "Should I buy ETH?", legacy_replay=True)]
 
 
 async def test_debate_runs_two_rounds_then_the_risk_manager():
@@ -128,7 +128,7 @@ async def test_analogues_reach_the_debate_and_risk_manager_but_not_the_specialis
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     async with fake_http() as http:
         payload = await facts.build(http, redis, "ETH")
-    [stage async for stage in pipeline.run_debate(recording, payload, "Should I buy ETH?")]
+    [stage async for stage in pipeline.run_debate(recording, payload, "Should I buy ETH?", legacy_replay=True)]
     from app.stage_a_roles import CITATIONS
     assert [system.removesuffix(CITATIONS) for system, _ in calls] == [pipeline.SPECIALISTS, pipeline.BULL, pipeline.BEAR,
                                                pipeline.BULL, pipeline.BEAR, pipeline.RISK]   # plain debate: unchanged
@@ -137,7 +137,7 @@ async def test_analogues_reach_the_debate_and_risk_manager_but_not_the_specialis
     calls.clear()
     payload["analogues"] = [{"week": "2025-W10", "next_7d_return_pct": -6.31, "long_signal": True,
                              "signal_result": "stop"}]
-    [stage async for stage in pipeline.run_debate(recording, payload, "Should I buy ETH?")]
+    [stage async for stage in pipeline.run_debate(recording, payload, "Should I buy ETH?", legacy_replay=True)]
     (panel_system, panel_user), *later = calls
     assert (panel_system, panel_user) == (pipeline.SPECIALISTS + CITATIONS, plain_panel)
     assert len(later) == 5
@@ -162,7 +162,7 @@ async def test_paper_mode_scopes_risk_decision_to_daily_levels_and_sizes_it():
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     async with fake_http() as http:
         payload = await facts.build(http, redis, "ETH")
-    stages = [s async for s in pipeline.run_debate(chat, payload, "ETH outlook?", paper_mode=True)]
+    stages = [s async for s in pipeline.run_debate(chat, payload, "ETH outlook?", paper_mode=True, legacy_replay=True)]
     report = stages[-1][1]
     plan = report["paper_plan"]
     assert plan["status"] == "active" and plan["reference_entry"] == payload["technical"]["1d"]["entry"]
@@ -188,7 +188,7 @@ async def test_debate_profiles_preserve_facts_and_gate_claims_before_reuse(profi
             return {"argument": false_claim}
         return {**reply, "answer": false_claim}
 
-    stages = [s async for s in pipeline.run_debate(chat, payload, "ETH?", profile=profile)]
+    stages = [s async for s in pipeline.run_debate(chat, payload, "ETH?", profile=profile, legacy_replay=True)]
     grounded = profile in ("grounded", "combined", "economy")
     assert len(calls) == 6
     assert all((false_claim not in prompt) == grounded for prompt in calls[1:])

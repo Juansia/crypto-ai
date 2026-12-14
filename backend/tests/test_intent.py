@@ -157,6 +157,29 @@ def test_leverage_without_debt_left_raises_nothing():
     assert intent.alert(None, [borrowed("leverage_expansion", 1)], NOW)["level"] == "none"
 
 
+def test_asset_casing_and_unpriced_action_before_priced_evidence():
+    events = [event(0, "borrow", "USDC", 100), event(1, "supply", "WETH", 1),
+              event(2, "repay", "usdc", 100)]
+    assert intent.classify(events)[0]["repaid_at"] == 2 * HOUR
+    assert intent.classify(events, require_materiality=True)[0]["intent"] == "repaid"
+
+
+def test_alert_at_replay_time_waits_for_evidence_and_stops_after_repayment():
+    events = [event(1, "borrow", "USDC.e", 100_000), event(2, "repay", "USDC.e", 1),
+              event(3, "supply", "WETH", 20), event(4, "repay", "USDC.e", 100_000)]
+    borrows = intent.classify(events)
+    assert borrows[0]["direction"] == "long"
+    for hour, expected in [(0, "low"), (2, "low"), (3, "elevated"), (4, "low")]:
+        assert intent.alert(1.8, borrows, hour * HOUR)["level"] == expected
+    assert intent.alert(8.0, borrows, 3 * HOUR)["level"] == "low"
+
+
+def test_wad_boundary_uses_configured_threshold(monkeypatch):
+    monkeypatch.setattr(intent, "HF_HIGH", 1.25)
+    assert intent.alert(1.25, [], NOW, raw_wad=125 * 10**16 - 1)["level"] == "high"
+    assert intent.alert(1.25, [], NOW, raw_wad=125 * 10**16)["level"] == "elevated"
+
+
 def test_alert_names_the_price_move_that_hurts_each_direction():
     borrows = [borrowed("leverage_expansion", 1, asset="WETH", direction="short", supplied="USDT"),
                borrowed("leverage_expansion", 2, asset="USDT", direction="long", supplied="WETH"),

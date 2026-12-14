@@ -179,3 +179,36 @@ async def test_website_streams_review_and_preserves_entry_checks(monkeypatch):
         assert (await client.get("/api/entry/SOL?profile=unknown")).status_code == 422
     assert db.execute.await_count == 2
     await cache.aclose()
+
+
+@pytest.mark.parametrize("profile", pipeline.DEBATE_PROFILES)
+async def test_explicit_roles_and_paper_only_override(profile):
+    facts = snapshot()
+    facts["technical"]["1d"]["stop_loss"] = 120
+
+    async def chat(system, user, required):
+        stage = active_role.get()[1]["stage"]
+        assert user.count("FACTS:\n") == 1
+        reply = response(stage)
+        if stage == "risk_manager" and profile != "trading_agents":
+            reply.pop("disagreement")
+            reply.pop("reconsider_if")
+        if stage == "r1_bull":
+            reply["argument"] = "A jump to $98765432."
+        return reply
+
+    for paper in (False, True):
+        events = [e async for e in pipeline.run_debate(chat, facts, "ETH FACTS:\n{} OPPONENT ROUND",
+                                                      profile=profile, paper_mode=paper)]
+        report = events[-1][1]
+        assert report["trade_decision"] == ("reject" if paper else "reduce")
+        assert any(flag.startswith("r1_bull.argument") for flag in report["ungrounded"])
+        assert "98765432" not in json.dumps(report)
+
+
+async def test_malformed_panel_fails_before_reuse():
+    async def malformed(*args):
+        return {"macro": None}
+    with pytest.raises(llm.LLMError, match="panel"):
+        async for _ in pipeline.run_debate(malformed, snapshot(), "ETH"):
+            pytest.fail("Invalid specialist panel was reused")

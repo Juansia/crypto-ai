@@ -4,6 +4,10 @@
 
 The 50 points consist of a starting point, 20 for the risk manager, 16 for the four specialist views, 5 for daily trend and 8 for support and resistance. The daily trend uses the v2 formula below with 5 replacing 13. Reject still blocks entry. The overall threshold remains 80. These are experimental design choices. The zones and weights have no demonstrated predictive accuracy.
 
+**Weight rationale and sensitivity.** Equal steps of 0, 2 and 4 give neutral views the midpoint and treat each specialist equally. The manager uses the same midpoint convention at 0, 10 and 20. Its maximum exceeds the combined 16 specialist points because it integrates risk across views. The five-point trend cap limits overlap with the technical specialist and leaves eight points for observed zone behavior. The constant one point makes the complete scale run from 1 to 50. Missing data still yields a null score. The offset effectively lowers the required contribution from the other components by one point.
+
+In the synthetic boundary test in `backend/tests/test_price_zones.py`, the risk_v4 components are 50 + 15 + 15. Reducing approval credit from 20 to 19 alone moves the total from 80 (ENTER) to 79 (WAIT). This demonstrates sensitivity at the threshold. It does not estimate how often that happens in the pilot.
+
 **Market data.** Use the latest Hyperliquid hourly candle price for proximity. It may differ from the CoinPaprika quote and the daily reference entry. Only closed candles can establish swings or confirm price action. The displayed timestamp is the hourly feed retrieval time. A cached debate can be older than the Markets view.
 
 **Zones.** Search up to 168 hourly, 84 four-hour and 60 daily closed candles. A swing must strictly exceed both neighboring highs on each side or fall below both neighboring lows. Group prices within the smaller of 0.25 four-hour ATR and 0.8% of the last hourly close. Keep higher-timeframe swings and clusters with multiple observations. Multiple timeframes may capture the same move. Expand narrow groups into bands, trimming overlaps at the midpoint. A zone becomes eligible for confirmation only after its latest pivot is known.

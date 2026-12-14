@@ -11,10 +11,11 @@ import re
 from experiments import annotation
 from .assets import ETHEREUM_MARKETS
 from . import market_grade
+from . import risk_grade
 from . import stage_c_evidence as evidence
 
 
-POLICIES = ("pilot_v1", "proposed_v1", market_grade.VERSION, market_grade.ZONED)
+POLICIES = ("pilot_v1", "proposed_v1", market_grade.VERSION, market_grade.ZONED, risk_grade.VERSION)
 SIZE = 5
 MAX_CHAIN_AGE = 900
 THRESHOLD = 80
@@ -79,8 +80,18 @@ def cohort_id(symbol, cases):
     return sha256(body.encode()).hexdigest()
 
 
+def account_key(case, network=None):
+    address = case.get("account")
+    if not isinstance(address, str) or not address.strip():
+        raise ValueError("Missing linked account")
+    if (network or case.get("network")) in ("ethereum", "hyperevm"):
+        return address.lower()
+    return address
+
+
 def freeze(symbol, cases):
     from experiments.intent_study import CLASSES, CODEBOOK
+    cases = [{**c, "account": account_key(c, ROUTES[symbol][0])} for c in cases]
     if len(cases) != SIZE or len({c["account"] for c in cases}) != SIZE or len({c["case_id"] for c in cases}) != SIZE:
         raise ValueError("Five distinct linked accounts are required to freeze a cohort")
     cohort = cohort_id(symbol, cases)
@@ -142,6 +153,8 @@ async def wallet_reads(http, redis, symbol, cases):
             snapshots = await asyncio.wait_for(call, timeout=100)
         except asyncio.TimeoutError:
             snapshots = [stage_b_evm.unknown("Pinned cohort read timed out.") for _ in cases]
+        if len(snapshots) != len(cases):
+            raise ValueError("Wallet snapshot count differs from the selected cases")
         now = datetime.now(timezone.utc)
         return [{**current_read(risk, (risk.get("observation") or {}).get("timestamp"), now),
                  "case_id": case["case_id"], "account": case["account"]}
@@ -152,8 +165,10 @@ async def wallet_reads(http, redis, symbol, cases):
             from .entry_sol import wallet_risk
             call = wallet_risk(http, case)
             risk = await asyncio.wait_for(call, timeout=100)
+        except asyncio.TimeoutError:
+            risk = {"usable": False, "details": "Wallet request timed out"}
         except Exception as error:
-            risk = {"usable": False, "details": str(error) or "Wallet request timed out"}
+            risk = {"usable": False, "details": str(error) or type(error).__name__}
         return {**risk, "case_id": case["case_id"], "account": case["account"]}
 
     rows = await asyncio.gather(*(read(case) for case in cases))
@@ -185,18 +200,11 @@ def historical_cases(symbol, data):
             adjudication = annotation.adjudicator_view(*inputs, path=path)
             labels.update({c["id"]: c["decision"]["label"] for c in adjudication["cases"] if c["decision"]})
     return [{**c, "review_codebook_version": book if c["case_id"] in labels else None,
-             "review_final": c.get("review_final") is True or c["case_id"] in labels,
-             "review_label": labels.get(c["case_id"], c.get("review_label"))} for c in data["cases"]]
+             "review_final": c["case_id"] in labels,
+             "review_label": labels.get(c["case_id"])} for c in data["cases"]]
 
 
-def decision(market, cases, risks, policy_version="pilot_v1"):
-    if policy_version not in POLICIES:
-        raise ValueError("Unknown entry policy")
-    verdict = market.get("trade_decision")
-    plan = market.get("paper_plan") or market.get("levels") or {}
-    levels = [plan.get(k) for k in ("stop_loss", "reference_entry", "take_profit")]
-    valid = all(type(x) in (float, int) and math.isfinite(x) for x in levels) and 0 < levels[0] < levels[1] < levels[2]
-    a = MARKET_POINTS.get(verdict)
+def linked_wallets(cases, risks):
     def identity(address):
         if not isinstance(address, str):
             return ""
@@ -217,6 +225,73 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
         if (free and r.get("level") in ("none", "low")) or (
                 not free and r.get("level") in ("low", "elevated", "high")):
             usable.append(r)
+    return usable
+
+
+def debate_inputs(cases, risks, cohort=None):
+    """Freeze observed inputs. Independent reviewer labels stay on the scoring side."""
+    usable = linked_wallets(cases, risks)
+    by_id = {r["case_id"]: r for r in usable}
+    sources = []
+    for case in cases:
+        risk = by_id.get(case["case_id"], {})
+        provenance = case.get("provenance") or {}
+        citations = evidence.distress_citations(provenance) if provenance.get("state_status") == "exact" else []
+        sources.append({"receipt_replay_exact": provenance.get("state_status") == "exact",
+                        "distress_citations": citations, "case_id": case["case_id"],
+                        "account": case["account"], "transaction": case["tx_hash"],
+                        "event_time": case["event_time"], "block_or_slot": case.get("block", case.get("slot")),
+                        "state_status": provenance.get("state_status", "exact" if case.get("pre_state_exact") else "unknown"),
+                        "trace_block_hash": provenance.get("block_hash"), "wallet_level": risk.get("level"),
+                        "read_time": risk.get("chain_time") or risk.get("as_of"),
+                        "read_block": (risk.get("observation") or {}).get("block", risk.get("slot")),
+                        "recent_leverage": risk.get("recent_leverage")})
+    flags = [r["recent_leverage"] for r in usable if type(r.get("recent_leverage")) is bool]
+    verified = [s for s in sources if s["receipt_replay_exact"]]
+    counts = {"distress_cases": sum(bool(s["distress_citations"]) for s in verified) if verified else None,
+              "linked_cases": len(cases), "usable_wallets": len(usable),
+              "high_risk_wallets": sum(r["level"] == "high" for r in usable) if usable else None,
+              "exact_pre_states": sum(s["state_status"] == "exact" for s in sources) if cases else None,
+              "leverage_assessed": len(flags), "leverage_flags": sum(flags) if flags else None}
+    return {"counts": counts, "cohort": cohort, "sources": sources}
+
+
+def safety_vetoes(market, cases, usable, *, strict=False):
+    """Shared gates for proposed_v1 and offline sensitivity, independent of completeness."""
+    blockers = []
+    if market.get("trade_decision") != "approve":
+        blockers.append("The risk manager must approve entry.")
+    for risk in usable:
+        factor, _ = risk_grade.wallet_position(risk)
+        if risk.get("level") == "high" or (risk_grade.valid_number(factor) and factor < 1.1):
+            blockers.append(f"{risk['account']}: High current risk blocks entry.")
+        elif strict and risk.get("level") == "elevated":
+            blockers.append(f"{risk['account']}: elevated wallet risk.")
+    for case in cases:
+        trace = (case.get("provenance") or {}).get("trace") or {}
+        label = case.get("review_label") if case.get("review_final") is True else None
+        if trace.get("liquidations"):
+            blockers.append(f"{case['account']}: Liquidation recorded blocks entry.")
+        elif label in ("DISTRESS_LIQUIDATION", "UNRESOLVED_RISK", "INSUFFICIENT"):
+            blockers.append(f"{case['account']}: {label} blocks entry.")
+        if risk_grade.boundary_breach(trace):
+            blockers.append(f"{case['account']}: Position at or below the liquidation boundary. Entry blocked.")
+    return blockers
+
+
+def decision(market, cases, risks, policy_version="pilot_v1", *, minimum_reviews=None, threshold=THRESHOLD):
+    if minimum_reviews is not None and (type(minimum_reviews) is not int or not 1 <= minimum_reviews <= SIZE):
+        raise ValueError("Review minimum must fit the cohort")
+    if policy_version not in POLICIES:
+        raise ValueError("Unknown entry policy")
+    verdict = market.get("trade_decision")
+    plan = market.get("paper_plan") or market.get("levels") or {}
+    levels = [plan.get(k) for k in ("stop_loss", "reference_entry", "take_profit")]
+    valid = all(type(x) in (float, int) and math.isfinite(x) for x in levels) and 0 < levels[0] < levels[1] < levels[2]
+    a = MARKET_POINTS.get(verdict)
+    if policy_version == risk_grade.VERSION:
+        return risk_grade.decision(market, cases, risks, valid, SIZE, threshold, minimum_reviews=minimum_reviews)
+    usable = linked_wallets(cases, risks)
     wallet_breakdown = {}
     for r in usable:
         qualifies = r.get("level") == "low" or r.get("debt_free") is True
@@ -242,8 +317,8 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
         missing.append(f"Found {len(cases)} of {SIZE} distinct coin-linked accounts.")
     if len(usable) != SIZE:
         missing.append(f"Read usable current risk for {len(usable)} of {SIZE} accounts.")
-    if not reviewed:
-        missing.append("C requires at least one exact pre-transaction position with a finalized independent review.")
+    if reviewed < (minimum_reviews or 1):
+        missing.append(f"C requires at least {minimum_reviews or 1} exact position(s) with finalized independent review.")
     total = None if missing else a + qualified * 6 + reviewed * 4
     if policy_version == "proposed_v1":
         from experiments.intent_study import STAGE_C_CODEBOOK
@@ -251,18 +326,11 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
                  and c.get("review_final") is True and c.get("review_codebook_version") == evidence.BOOK
                  and c.get("review_label") in STAGE_C_CODEBOOK]
         missing = [m for m in missing if not m.startswith("C requires")]
-        if len({c["account"] for c in cases}) != SIZE or len({c["case_id"] for c in cases}) != SIZE:
+        if len({account_key(c) for c in cases}) != SIZE or len({c["case_id"] for c in cases}) != SIZE:
             missing.append("Five distinct linked accounts and cases are required.")
-        if len(exact) != SIZE:
+        if len(exact) < (minimum_reviews or SIZE):
             missing.append(f"Only {len(exact)} of 5 exact cases have finalized risk-codebook reviews.")
-        blockers = []
-        if not missing:
-            if verdict != "approve":
-                blockers.append(f"Stage A verdict is {verdict}.")
-            blockers.extend(f"{r['account']}: elevated or high wallet risk." for r in usable
-                            if r.get("level") != "low" and r.get("debt_free") is not True)
-            blockers.extend(f"{c['case_id']}: {c['review_label']}" for c in exact
-                            if c["review_label"] in ("UNRESOLVED_RISK", "DISTRESS_LIQUIDATION"))
+        blockers = safety_vetoes(market, cases, usable, strict=True)
         return {"policy_version": policy_version, "decision": "WAIT" if missing or blockers else "ENTER",
                 "score": None, "review_coverage": 100 * len(exact) / SIZE, "coverage_points": 0,
                 "market_points": None, "wallet_points": None, "usable_wallets": len(usable),
@@ -270,8 +338,8 @@ def decision(market, cases, risks, policy_version="pilot_v1"):
                 "reviewed_cases": len(exact), "missing_requirements": missing, "blocking_reasons": blockers,
                 "missing": missing + blockers}
     return {"policy_version": policy_version, "review_coverage": 100 * reviewed / SIZE,
-            "missing_requirements": missing, "decision": "ENTER" if total is not None and total >= THRESHOLD and not blockers else "WAIT",
-            "score": total, "threshold": THRESHOLD, "market_points": a if valid or graded else None,
+            "missing_requirements": missing, "decision": "ENTER" if total is not None and total >= threshold and not blockers else "WAIT",
+            "score": total, "threshold": threshold, "market_points": a if valid or graded else None,
             **({"market_grade": grade, "blocking_reasons": blockers} if graded else {}),
             "wallet_points": qualified * 6 if len(usable) == SIZE else None,
             "wallet_breakdown": wallet_breakdown,

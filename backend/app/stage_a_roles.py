@@ -1,5 +1,5 @@
 """Audit one logical role before its output is reused; concurrent roles own separate logs."""
-import json
+from pydantic import ValidationError
 from contextvars import ContextVar
 from pathlib import Path
 from functools import lru_cache
@@ -18,10 +18,14 @@ CITATIONS = (" Return structured atomic claims alongside each narrative. For eve
 
 @lru_cache(maxsize=1)
 def prompt_source_version():
-    return sha256(Path(__file__).with_name("pipeline.py").read_bytes()).hexdigest()
+    return digest({name: sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                   for name in ("pipeline.py", "stage_a_roles.py", "question_scope.py")})
 
 
-def audited(chat, snapshot, profile, checkpoint=None, temperature=.2, evidence_log=None):
+def audited(chat, snapshot, profile, checkpoint=None, temperature=.2, evidence_log=None, *,
+            audit_diffs, financial=None, require_lending=None, legacy_replay=False):
+    if legacy_replay and (checkpoint is not None or evidence_log is not None or financial or require_lending):
+        raise ValueError("Legacy replay only supports archived six-call notes")
     if checkpoint is None:
         directory = LIVE_ROOT / uuid4().hex
 
@@ -32,40 +36,42 @@ def audited(chat, snapshot, profile, checkpoint=None, temperature=.2, evidence_l
                     write(directory / "snapshot.json", snapshot)
                 write(directory / (stage + ".json"), {**stamp(record["started"]), **record})
 
-    async def wrapped(system,user,required,*,reviewer=None):
-        schema = Panel if "macro" in required else Argument if "argument" in required else Risk
-        if "thesis" in required:
-            stage, schema = "research_lead", ResearchBrief
-        elif "recommendation" in required:
-            # Only fixed role identifiers can become checkpoint file names.
-            if reviewer not in ("aggressive", "conservative", "neutral"):
-                raise ValueError("Unknown risk reviewer")
-            stage, schema = "review_" + reviewer, RiskReview
-        elif "disagreement" in required:
-            stage, schema = "risk_manager", ReviewedRisk
-        elif schema is Argument:
-            side = "bull" if "bullish" in system.lower().split("researcher")[0] else "bear"
-            stage = ("r2" if "OPPONENT ROUND" in user else "r1")+"_"+side
-        else:
-            stage = "panel" if schema is Panel else "risk_manager"
-        result = await invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpoint or save_live,
-                              allow_legacy=checkpoint is None and evidence_log is None,temperature=temperature,
-                              evidence_log=evidence_log)
-        return result
+    schemas = {"panel": Panel, "research_lead": ResearchBrief,
+               "risk_manager": ReviewedRisk if profile == "trading_agents" else Risk,
+               **{f"r{n}_{side}": Argument for n in (1, 2) for side in ("bull", "bear")},
+               **{"review_" + name: RiskReview for name in ("aggressive", "conservative", "neutral")}}
+
+    async def wrapped(system, user, required, *, stage, evidence):
+        if stage not in schemas:
+            raise ValueError("Unknown debate role")
+        schema = schemas[stage]
+        return await invoke(chat, stage, schema, system, user, required, snapshot, profile, checkpoint or save_live,
+                            evidence=evidence, temperature=temperature, evidence_log=evidence_log,
+                            financial=financial, require_lending=require_lending, audit_diffs=audit_diffs,
+                            legacy_replay=legacy_replay)
     return wrapped
 
 
-async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpoint,*,allow_legacy=False,temperature=.2,evidence_log=None):
-    evidence = json.JSONDecoder().raw_decode(user.split("FACTS:\n",1)[1])[0]
+async def invoke(chat, stage, schema, system, user, required, snapshot, profile, checkpoint, *,
+                 evidence, temperature=.2, evidence_log=None, require_lending=None, financial=None, audit_diffs=None,
+                 legacy_replay=False):
+    if legacy_replay and (profile == "trading_agents" or evidence_log is not None or financial or require_lending):
+        raise ValueError("Legacy replay cannot bypass structured verification")
     system += CITATIONS
-    financial = profile == "trading_agents"
+    if financial is None:
+        financial = profile == "trading_agents"
+    if require_lending is None:
+        require_lending = schema in (RiskReview, ReviewedRisk)
     if financial:
-        system += (" Cite both technical.<frame>.entry and technical.<frame>.sma_20 for comparisons. "
+        system += (" Cite both technical.<frame>.entry and the matching technical.<frame>.sma_20, sma_50 or sma_200 for comparisons. "
                    "Use explicit wording such as 'Daily reference entry is above SMA20' or "
                    "'4h reference entry is below SMA20' only when supported. Quote 24h price change "
                    "in signed percent units. Keep each factual statement in a separate sentence.")
+    needs_lending = bool(require_lending and (evidence.get("lending") or {}).get("linked_cases", 0))
+    if needs_lending:
+        system += " Include a claim citing a lending field, its exact count and unit 'count'."
     record = {"stage":stage,"started":now(),"profile":profile,"status":"attempted","attempts":[],
-              "temperature":temperature,
+              "temperature":temperature, "financial":financial, "require_lending":require_lending,
               "prompt_source_sha256":prompt_source_version(),"schema_sha256":digest(schema.model_json_schema()),
               "system":system,"user":user,"template_version":digest(system),"field_manifest":sorted(k for k,_ in leaves(evidence))}
     def flush():
@@ -76,26 +82,29 @@ async def invoke(chat,stage,schema,system,user,required,snapshot,profile,checkpo
         flush()
         raw=await chat(system,user,required)
         record["raw_note"]=raw
-        if "claims" in raw or schema is Panel and "claims" in raw.get("macro",{}):
-            raw=schema.model_validate(raw).model_dump()
-            clean,diff=checked(raw,evidence,snapshot["stage_a"]["field_manifest"],financial=financial)
-            if schema in (ResearchBrief, RiskReview, ReviewedRisk) and not any(
-                c["snapshot_field_paths"] and "[unverified]" not in c["claim_text"] for c in clean["claims"]
-            ):
-                record.update(checked_note=clean, masking_diff=diff)
-                raise LLMError(f"{stage} supplied no usable evidence citation. Run the analysis again.")
-        else:
-            if schema in (ResearchBrief, RiskReview, ReviewedRisk):
-                raise LLMError(f"{stage} returned an incomplete review.")
-            if not allow_legacy:
-                if profile == "trading_agents":
-                    raise LLMError(f"{stage} returned no structured evidence.")
-                raise ValueError("Missing structured claims")
-            # Historical injected chat adapters keep their original signature and output.
+        if (legacy_replay and "provider" not in record and schema in (Panel, Risk, Argument)
+                and isinstance(raw, dict) and all(key in raw for key in required)
+                and "claims" not in raw and not any(isinstance(v, dict) and "claims" in v for v in raw.values())):
+            record["status"] = "archived_replay"
             return raw
+        try:
+            raw = schema.model_validate(raw).model_dump()
+        except ValidationError as error:
+            raise LLMError(f"{stage} returned an invalid structured response.") from error
+        clean, diff = checked(raw, evidence, snapshot["stage_a"]["field_manifest"], financial=financial)
+        record.update(checked_note=clean, masking_diff=diff)
+        if audit_diffs is not None:
+            audit_diffs[stage] = diff
+        sections = [clean[key] for key in ("macro", "technical", "onchain", "sentiment")] if schema is Panel else [clean]
+        paths = {p for section in sections for claim in section["claims"]
+                 if "[unverified]" not in claim["claim_text"] for p in claim["snapshot_field_paths"]}
+        if schema in (ResearchBrief, RiskReview, ReviewedRisk) and not paths:
+            raise LLMError(f"{stage} supplied no usable evidence citation. Run the analysis again.")
+        if needs_lending and not any(p.startswith("lending.") for p in paths):
+            raise LLMError(f"{stage} needs a checked citation to the supplied lending cohort.")
         if evidence_log is not None:
             evidence_log.capture(stage, clean, diff)
-        record.update(checked_note=clean,masking_diff=diff,status="successful")
+        record["status"] = "successful"
         return clean
     except BaseException as exc:
         record.update(status="failed",error=type(exc).__name__)
