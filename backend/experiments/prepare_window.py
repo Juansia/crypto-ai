@@ -21,18 +21,15 @@ async def prepare(window):
                 break
         else:
             valid.append(symbol)
-    snapshots = []
-    for symbol in valid:
-        try:
-            snapshots.extend(debate.pilot_snapshots(window, [symbol]))
-        except ValueError as error:
-            skipped[symbol] = ["eligibility", str(error)]
+    scheduled = protocol.get("scheduled", True)
+    snapshots = list(debate.pilot_snapshots(window, valid, scheduled=scheduled, exclusions=skipped))
     if {s["symbol"] for s in snapshots} != set(valid) - set(skipped):
         raise ValueError("Missing observation")
-    immutable(window/"eligibility.json", canonical({"eligible": [s["symbol"] for s in snapshots], "skipped": skipped}))
+    immutable(window/"eligibility.json", canonical({"cutoff": protocol["cutoff"],
+              "eligible": [s["symbol"] for s in snapshots], "skipped": skipped}))
     if snapshots:
         root = window / "verdict_round"
-        debate.prepare(root, snapshots)
+        debate.prepare(root, snapshots, scheduled=scheduled)
         await debate.predict(root, root/"rules", rules_only=True)
     for symbol in valid:
         folder = window/"observations"/symbol

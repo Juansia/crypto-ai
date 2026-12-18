@@ -11,6 +11,11 @@ from experiments import kalshi_rq1 as rq
 from helpers import fake_api
 
 
+requires_pilot = pytest.mark.skipif(
+    not (rq.PILOT / "observations/ETH/snapshot.json").is_file(), reason="Requires the private five-coin pilot"
+)
+
+
 @pytest.fixture
 def export():
     return kalshi.read_export(rq.FIXTURE, synthetic=True)
@@ -67,6 +72,7 @@ def test_source_permissions(tmp_path):
         kalshi.read_export(p)
 
 
+@requires_pilot
 def test_conflicting_supplement_preserves_control_runs(tmp_path):
     fixture = rq.load(rq.FIXTURE)
     fixture["rows"].append(dict(fixture["rows"][0], value=42))
@@ -80,6 +86,7 @@ def test_conflicting_supplement_preserves_control_runs(tmp_path):
         assert pair["verdict_changed"] is None
 
 
+@requires_pilot
 def test_funding_comparison_claim_provenance(export):
     from app.stage_a_snapshot import freeze
     from experiments.stage_a_claims import packet
@@ -109,6 +116,7 @@ def test_configured_stage_a_snapshot(tmp_path, monkeypatch):
     assert all(r["status"] == "missing" for r in snap["kalshi"]["fields"].values())
 
 
+@requires_pilot
 def test_empty_export_and_failed_snapshot(tmp_path):
     frozen = tmp_path / "inputs"
     rq.save(frozen / "observations/ETH/snapshot.json", rq.load(rq.PILOT / "observations/ETH/snapshot.json"))
@@ -129,6 +137,7 @@ def test_empty_export_and_failed_snapshot(tmp_path):
 
 
 @pytest.mark.parametrize("profile", ["economy", "combined"])
+@requires_pilot
 def test_all_six_prompts(export, profile):
     snap = rq.load(rq.PILOT / "observations/ETH/snapshot.json")["data"]
     block = snap["kalshi"] = kalshi.block(export, "ETH", snap["as_of"])
@@ -149,6 +158,7 @@ def test_all_six_prompts(export, profile):
     assert "[unverified]" in check(invalid, fact_values(snap), evidence=snap)[0]
 
 
+@requires_pilot
 def test_smoke_and_annotations(tmp_path):
     root = tmp_path / "smoke"
     pairs = asyncio.run(rq.benchmark(root, rq.PILOT, rq.FIXTURE, smoke=True, seed=10))
@@ -173,4 +183,3 @@ def test_smoke_and_annotations(tmp_path):
         rq.save(review, packet)
     result = rq.summarize(root)["ETH/economy"]["base"]
     assert result["coverage"] == 0.75 and result["supported_rate"] == 1 / 3
-

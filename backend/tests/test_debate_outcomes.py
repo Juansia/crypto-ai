@@ -83,6 +83,8 @@ def test_equal_dates_and_common_snapshots_and_stored_plan():
 
 def test_legacy_trial_lacks_decision_times_and_levels_for_replay():
     trial = Path(outcomes.__file__).parent / "results" / "debate_trial.json"
+    if not trial.is_file():
+        pytest.skip("Requires the private legacy debate trial")
     with pytest.raises(ValueError, match="decision times and levels"):
         outcomes.evaluate(json.loads(trial.read_text(encoding="utf-8")))
 

@@ -55,7 +55,7 @@ def export(symbol, cohort, folder, timestamp):
         ET.SubElement(view, "Header", value=f"{key}: {source['codebook'][key]}")
     ET.SubElement(view, "Header", value="For distress, enter one exact ID from distress_citations. For UNRESOLVED_RISK, describe the supporting evidence in reason.")
     ET.SubElement(view, "TextArea", name="evidence_citation", toName="packet", rows="1")
-    ET.SubElement(view, "TextArea", name="reason", toName="packet", rows="3")
+    ET.SubElement(view, "TextArea", name="reason", toName="packet", rows="3", required="true")
     immutable(folder / "label_config.xml", ET.tostring(view, encoding="unicode"))
     write(folder / "manifest.json", {"schema_version": SCHEMA, "codebook_version": BOOK, "symbol": symbol,
                                       "cohort": cohort, "observed_at": entry.timestamp(timestamp).isoformat(), "packets": hashes})
@@ -131,7 +131,7 @@ def import_file(folder, role, path, argilla_user=None):
             person = a["completed_by"]
             if isinstance(person, dict):
                 person = person.get("email") or person.get("id")
-            if person is None:
+            if not isinstance(person, (str, int)) or isinstance(person, bool) or not str(person).strip():
                 raise ValueError("Missing Label Studio identity")
             people.add(str(person))
             values = {}
@@ -161,8 +161,8 @@ def import_file(folder, role, path, argilla_user=None):
             raise ValueError("Duplicate, unknown or stale packet")
         label = normalize(row["label"])
         reason = row.get("evidence", "")
-        if not isinstance(reason, str) or (label == "UNRESOLVED_RISK" and not reason.strip()):
-            raise ValueError("Describe the evidence supporting unresolved risk")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Describe the evidence for every review label")
         citation = row.get("evidence_citation")
         if citation is not None and not isinstance(citation, str):
             raise ValueError("Invalid evidence citation")

@@ -15,6 +15,11 @@ from experiments import stage_a_ablation as ablation, stage_a_claims as claims, 
 from experiments import stage_a_metrics
 
 
+requires_pilot = pytest.mark.skipif(
+    not (legacy.PILOT / "observations/ETH/snapshot.json").is_file(), reason="Requires the private five-coin pilot"
+)
+
+
 @pytest.mark.parametrize("field", list(kalshi.FIELDS))
 def test_time_boundaries_missing_and_zero(field):
     example = next(dict(r) for r in legacy.load(legacy.FIXTURE)["rows"] if r["field"] == field)
@@ -31,6 +36,7 @@ def test_time_boundaries_missing_and_zero(field):
 
 
 @pytest.mark.anyio
+@requires_pilot
 async def test_provider_retry_mask_and_judge_failure(tmp_path,monkeypatch):
     snap=legacy.load(legacy.PILOT/"observations/ETH/snapshot.json")["data"]
     snap["stage_a"]=freeze(snap)
@@ -67,6 +73,7 @@ async def test_provider_retry_mask_and_judge_failure(tmp_path,monkeypatch):
 
 
 @pytest.mark.anyio
+@requires_pilot
 async def test_three_replicates_and_followups(tmp_path):
     batches=await series.run(tmp_path,[("2026-11-25",legacy.PILOT)],legacy.FIXTURE,"fixture",3,smoke=True)
     assert len(set(batches))==3
@@ -142,6 +149,7 @@ def test_human_and_automated_denominators_are_independent():
 
 
 @pytest.mark.anyio
+@requires_pilot
 async def test_base_pair_exports_and_refreshes_without_provider(tmp_path, monkeypatch):
     from experiments import stage_a_base_pair as pilot
     async def fake_chat(http,system,user,required,provider):
@@ -162,6 +170,7 @@ async def test_base_pair_exports_and_refreshes_without_provider(tmp_path, monkey
 
 
 @pytest.mark.anyio
+@requires_pilot
 async def test_live_path_keeps_first_failed_checkpoint_without_credentials(tmp_path,monkeypatch):
     from app import stage_a_roles
     monkeypatch.setattr(stage_a_roles,"LIVE_ROOT",tmp_path)

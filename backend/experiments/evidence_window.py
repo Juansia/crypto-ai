@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config, net, entry, facts
+from app.observation_cutoff import instant, scheduled_cutoff
 from .five_coin_pilot import COINS, collect, now, save
 
 
@@ -37,9 +38,17 @@ async def recover(root, symbol, client, cutoff):
                              record("wallets", entry.wallet_reads(client, cache, symbol, selected["cases"]), 150))
 
 
-async def capture(root, retry=None):
+async def capture(root, retry=None, *, cutoff, scheduled=True):
+    cutoff = scheduled_cutoff(cutoff) if scheduled else instant(cutoff, "cutoff")
+    if retry:
+        original = json.loads((retry / "protocol.json").read_bytes())
+        if instant(original["cutoff"], "retry cutoff") != cutoff:
+            raise ValueError("A retry cannot move the original observation cutoff")
+        if original.get("scheduled") is not scheduled:
+            raise ValueError("A retry cannot change the scheduled status of the original capture")
+    if cutoff <= datetime.now(timezone.utc):
+        raise ValueError("Start collecting before the declared cutoff. Past windows cannot be backfilled.")
     root.mkdir(parents=True, exist_ok=False)
-    cutoff = datetime.now(timezone.utc)
     # CLI process only. Use the project's public endpoints, without private exports.
     config.KALSHI_RESEARCH_EXPORT = None
     config.AAVE_PRESTATE_RPC_URL = None
@@ -47,12 +56,13 @@ async def capture(root, retry=None):
         os.environ.pop(key, None)
     coins = COINS
     if retry:
-        coins = [s for s in COINS if json.loads((retry/"observations"/s/"lending.json").read_bytes()).get("error") == "TimeoutError"]
-    save(root / "protocol.json", dict(coins=coins, cutoff=cutoff.isoformat(),
+        coins = [s for s in COINS if s in original["coins"] and
+                 json.loads((retry/"observations"/s/"lending.json").read_bytes()).get("error") == "TimeoutError"]
+    save(root / "protocol.json", dict(coins=coins, cutoff=cutoff.isoformat(), scheduled=scheduled,
+         started=now(),
          retry_of=retry.name if retry else None, discovery_timeout=460 if retry else 100,
-         design="Exploratory public observation. No model calls. Event selection stops at cutoff. "
-                "Each asset's decision time is the last of its three observation end times. "
-                "Retain failed reads. Never pool repeated wallet transactions as new cases."))
+         design="Public observation. One fixed deadline for every asset and every receipt. "
+                "Retain failed and late reads for audit only. No model calls."))
     async with net.client() as client:
         if retry:
             await asyncio.gather(*(recover(root, symbol, client, cutoff) for symbol in coins))
@@ -65,6 +75,8 @@ async def capture(root, retry=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--cutoff", required=True, help="Future ISO-8601 decision time with UTC offset")
+    parser.add_argument("--exploratory", action="store_true", help="Use an off-schedule deadline")
     parser.add_argument("--retry", type=Path)
     args = parser.parse_args()
-    asyncio.run(capture(args.output, args.retry))
+    asyncio.run(capture(args.output, args.retry, cutoff=args.cutoff, scheduled=not args.exploratory))

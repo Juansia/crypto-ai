@@ -91,7 +91,7 @@ RISK = f"""You are the Risk Manager. You receive the user's QUESTION, the FACTS,
 two-round DEBATE between a bullish and a bearish researcher, and the TRADE PLAN the code computed: a long
 entry at the close with a stop-loss and take-profit set by ATR, on the daily and four-hour charts.
 Say which side FACTS support better and which conflicts the debate left open. Then decide on the trade plan:
-"approve" (acceptable as computed), "reduce" (acceptable only at a smaller size than usual) or "reject".
+"approve" (acceptable as computed), "reduce" (acceptable at half the proposed size) or "reject".
 You cannot change its levels.
 
 {RULES}
@@ -132,7 +132,8 @@ REVIEWERS = {
     "conservative": "Stress the downside, failed support, volatility and missing data. Identify the most credible loss scenario.",
     "neutral": "Compare both cases. Check timeframe conflicts, nearby resistance and repeated evidence. Explain whether waiting resolves uncertainty.",
 }
-LENDING_RULE = ("Use lending counts only for the selected cohort. Describe values as 'linked cases: N', "
+LENDING_RULE = ("If FACTS has no lending section, make no lending claims. Otherwise apply the following "
+                "rules to that section only. Use lending counts only for the selected cohort. Describe values as 'linked cases: N', "
                 "'usable wallets: N', 'high-risk wallets: N', 'exact pre-states: N', "
                 "'distress cases: N', 'leverage assessed: N' or 'leverage flags: N'. Cite the corresponding lending field. "
                 "Null means unavailable. Leverage flags are rule-derived. Discuss whether coverage "
@@ -243,7 +244,7 @@ protocol activity from derivatives positioning. Sentiment checks whether dated n
 concerns the asset. Use neutral when your domain lacks directional evidence and say what is
 missing. Do not reuse a market mood reading as independent news. Give a supporting observation
 and the strongest limitation in up to two short sentences per role. Cite exact FACTS paths."""
-    if "lending" in view:
+    if reviewed or "lending" in view:
         prompt += "\n" + LENDING_RULE
     if view.get("zones", {}).get("state"):
         prompt += "\nUse zones for nearby support and resistance. Technical support/resistance fields are wider 30-candle extremes. Respect the reported confirmation state."
@@ -346,7 +347,8 @@ async def run_debate(chat, facts: dict, question: str, *, paper_mode: bool = Fal
                         'answer the strongest opposing point. JSON {"argument":"one sentence, at most 35 words"}.')
         bull_role = "Bullish Researcher: argue for the asset. " + instructions
         bear_role = "Bearish Researcher: argue against the asset. " + instructions
-    if "lending" in view:
+    # Matched research arms share the same conditional instructions in every role.
+    if reviewed or "lending" in view:
         memory += "\n" + LENDING_RULE
     if "kalshi" in view:
         memory += "\n" + KALSHI_RULE

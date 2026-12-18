@@ -29,7 +29,7 @@ def test_independent_submissions_and_explicit_adjudication(tmp_path, inputs):
     for reviewer, disagreement in (("A", "LEVERAGING"), ("B", "SAVINGS")):
         annotation.save_label(reviewer, round_id, "one", disagreement, f"Reason {reviewer}", *inputs, path=path)
         annotation.save_label(reviewer, round_id, "two", "SAVINGS", "Both agree", *inputs, path=path)
-    annotation.submit("A", round_id, *inputs, path=path)
+    annotation.submit("A", round_id, *inputs, path=path, identity="Reviewer A")
     assert annotation.reviewer_view("B", *inputs, path=path)["cases"][0]["evidence"] == "Reason B"
     assert annotation.evaluation(*inputs, path=path)["initial_labels"] == {}
     with pytest.raises(annotation.RoundConflict, match="frozen"):
@@ -39,7 +39,7 @@ def test_independent_submissions_and_explicit_adjudication(tmp_path, inputs):
     with pytest.raises(annotation.RoundConflict, match="both reviews"):
         annotation.adjudicate(round_id, "one", "SAVINGS", "Reason", "Reviewer C", *inputs, path=path)
 
-    annotation.submit("B", round_id, *inputs, path=path)
+    annotation.submit("B", round_id, *inputs, path=path, identity="Reviewer B")
     view = annotation.adjudicator_view(*inputs, path=path)
     assert view["agreements"] == 1
     report = view["agreement"]
@@ -65,6 +65,35 @@ def test_independent_submissions_and_explicit_adjudication(tmp_path, inputs):
     assert final["initial_labels"]["A"]["one"] == "LEVERAGING"
     assert final["initial_labels"]["B"]["one"] == "SAVINGS"
     assert final["labels"] == {"one": "INSUFFICIENT", "two": "SAVINGS"}
+
+
+def test_reviewer_independence_import_and_legacy_round(tmp_path, inputs):
+    path = tmp_path/"review.sqlite3"
+    rid = annotation.create_round(*inputs, path=path)["round_id"]
+    first = {c["id"]: dict(label="SAVINGS", evidence="Asset deposited") for c in inputs[0]}
+    second = dict(first, one=dict(label="LEVERAGING", evidence="Borrowed funds"))
+    for bad in (" ", "\u200b", None, False):
+        with pytest.raises(ValueError, match="identity"):
+            annotation.import_submission("A", bad, first, *inputs, path=path)
+        with pytest.raises(ValueError, match="reason"):
+            annotation.import_submission("A", "Alex Doe", dict(first, one=dict(label="SAVINGS", evidence=bad)),
+                                         *inputs, path=path)
+    annotation.import_submission("A", " Alex   Doe ", first, *inputs, path=path)
+    for duplicate in ("alex doe", "ＡＬＥＸ Doe"):
+        with pytest.raises(ValueError, match="different"):
+            annotation.import_submission("B", duplicate, second, *inputs, path=path)
+    annotation.import_submission("B", "Sam", second, *inputs, path=path)
+    for duplicate in ("aLeX doe", " SAM "):
+        with pytest.raises(ValueError, match="different"):
+            annotation.adjudicate(rid, "one", "SAVINGS", "Debt unchanged", duplicate, *inputs, path=path)
+    annotation.adjudicate(rid, "one", "SAVINGS", "Debt unchanged", "Kim", *inputs, path=path)
+    assert annotation.evaluation(*inputs, path=path)["status"] == "READY"
+    with sqlite3.connect(path) as db:
+        payload = json.loads(db.execute("SELECT payload FROM rounds").fetchone()[0])
+        payload["adjudications"]["one"]["adjudicator"] = "Sam"
+        db.execute("UPDATE rounds SET payload=?", (json.dumps(payload),))
+    legacy = annotation.evaluation(*inputs, path=path)
+    assert legacy["status"] == "UNVERIFIED" and not legacy["labels"]
 
 
 def test_evidence_refresh_invalidates_round_even_when_display_text_matches(tmp_path, inputs):
@@ -119,7 +148,12 @@ def test_api_separates_legacy_and_private_drafts_until_both_submitted(tmp_path, 
             response = client.put(f"/api/intent-labels/{reviewer}/{case_id}",
                                   json={"round_id": round_id, "label": label, "evidence": f"{reviewer}'s reason"})
             assert response.status_code == 200
-        response = client.post(f"/api/intent-labels/{reviewer}/submission", json={"round_id": round_id})
+        url = f"/api/intent-labels/{reviewer}/submission"
+        assert client.post(url, json={"round_id": round_id}).status_code == 422
+        if reviewer == "B":
+            assert client.post(url, json={"round_id": round_id, "reviewer_id": " a "}).status_code == 400
+        response = client.post(f"/api/intent-labels/{reviewer}/submission",
+                               json={"round_id": round_id, "reviewer_id": reviewer})
         assert response.status_code == 200
         if reviewer == "A":
             assert client.get("/api/intent-adjudication").status_code == 409

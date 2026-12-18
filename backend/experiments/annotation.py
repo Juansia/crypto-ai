@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+import unicodedata
 from collections import Counter
 
 import krippendorff
@@ -84,6 +85,50 @@ def _reviewer(reviewer):
         raise KeyError(reviewer)
 
 
+def _identity(value):
+    if not isinstance(value, str):
+        raise ValueError("Reviewer identity required")
+    value = " ".join(unicodedata.normalize("NFKC", value).split())
+    if not value or any(unicodedata.category(c) == "Cf" for c in value):
+        raise ValueError("Reviewer identity required")
+    return value
+
+
+def _require_reason(value):
+    if not isinstance(value, str) or not any(c.isalnum() for c in value):
+        raise ValueError("A reason describing the evidence is required for each label.")
+
+
+def _check_person(state, reviewer, identity):
+    identity = _identity(identity)
+    ids = state.get("reviewer_ids", {})
+    for role, value in ids.items():
+        if role != reviewer and _identity(value).casefold() == identity.casefold():
+            raise ValueError("Submissions require different reviewer identities")
+    return identity
+
+
+def _check_independence(state):
+    ids = state.get("reviewer_ids", {})
+    expected = {case["id"] for case in state["cases"]}
+    for role in REVIEWERS:
+        _check_person(state, role, ids.get(role))
+        if set(state["labels"][role]) != expected:
+            raise ValueError("Expected exactly one label per frozen case")
+        for key, row in state["labels"][role].items():
+            _class(state, row.get("label"))
+            _require_reason(row.get("evidence"))
+            _validate_citation(state, key, row["label"], row.get("evidence_citation"))
+    disagreements = set(_disagreements(state))
+    for key, decision in state["adjudications"].items():
+        if key not in disagreements:
+            raise ValueError("Only a disagreement may be adjudicated.")
+        _class(state, decision.get("label"))
+        _check_person(state, None, decision.get("adjudicator"))
+        _require_reason(decision.get("reason"))
+        _validate_citation(state, key, decision["label"], decision.get("evidence_citation"))
+
+
 def _class(state, label, clear=False):
     if label not in state["classes"] and not (clear and label == ""):
         raise ValueError("Unknown label.")
@@ -146,19 +191,16 @@ def _validate_citation(state, case_id, label, citation):
 def import_submission(reviewer, identity, reviews, cases, classes, source, *, path):
     """Validate the entire independently completed file before publishing any labels."""
     _reviewer(reviewer)
-    if not str(identity).strip():
-        raise ValueError("Reviewer identity required")
     with _database(path, write=True) as db:
         state = _active(db)
         _check_current(state, _fingerprint(cases, classes, source))
         if set(reviews) != {c["id"] for c in cases}:
             raise ValueError("Expected exactly one label per frozen case")
         identities = state.setdefault("reviewer_ids", {})
-        other = "B" if reviewer == "A" else "A"
-        if str(identity).strip().casefold() == identities.get(other, "").casefold():
-            raise ValueError("Submissions require different reviewer identities")
+        identity = _check_person(state, reviewer, identity)
         for case_id, row in reviews.items():
             _class(state, row["label"])
+            _require_reason(row.get("evidence"))
             _validate_citation(state, case_id, row["label"], row.get("evidence_citation"))
         if reviewer in state["submitted"]:
             if identities.get(reviewer) == identity and state["labels"][reviewer] == reviews:
@@ -183,8 +225,7 @@ def save_label(reviewer, round_id, case_id, label, evidence, cases, classes, sou
         if reviewer in state["submitted"]:
             raise RoundConflict("This reviewer's submission is frozen.")
         if label:
-            if label == "UNRESOLVED_RISK" and not evidence.strip():
-                raise ValueError("Describe the evidence supporting unresolved risk")
+            _require_reason(evidence)
             # Older clients supplied the exact ID in the reason field.
             citation = (evidence if evidence_citation is None else evidence_citation).strip()
             _validate_citation(state, case_id, label, citation)
@@ -196,17 +237,22 @@ def save_label(reviewer, round_id, case_id, label, evidence, cases, classes, sou
         _save(db, state)
 
 
-def submit(reviewer, round_id, cases, classes, source=None, *, path=None):
+def submit(reviewer, round_id, cases, classes, source=None, *, path=None, identity=None):
     _reviewer(reviewer)
     fingerprint = _fingerprint(cases, classes, source)
     with _database(path, write=True) as db:
         state = _active(db)
         _check_current(state, fingerprint, round_id)
         if reviewer in state["submitted"]:
+            if _identity(identity) != state.get("reviewer_ids", {}).get(reviewer):
+                raise RoundConflict("Submission already locked for another reviewer.")
             return state["submitted"][reviewer]
         remaining = len(state["cases"]) - len(state["labels"][reviewer])
         if remaining:
             raise RoundConflict(f"Label all cases before submitting. {remaining} cases remain.")
+        for row in state["labels"][reviewer].values():
+            _require_reason(row.get("evidence"))
+        state.setdefault("reviewer_ids", {})[reviewer] = _check_person(state, reviewer, identity)
         state["submitted"][reviewer] = _timestamp()
         _save(db, state)
         return state["submitted"][reviewer]
@@ -243,6 +289,7 @@ def adjudicator_view(cases, classes, source=None, *, path=None):
     _check_current(state, _fingerprint(cases, classes, source))
     if len(state["submitted"]) != len(REVIEWERS):
         raise RoundConflict("Adjudication opens after both reviews have been submitted.")
+    _check_independence(state)
     disagreements = set(_disagreements(state))
     pairs = [(state["labels"]["A"][c["id"]]["label"], state["labels"]["B"][c["id"]]["label"])
              for c in state["cases"]]
@@ -255,8 +302,10 @@ def adjudicator_view(cases, classes, source=None, *, path=None):
 
 
 def adjudicate(round_id, case_id, label, reason, adjudicator, cases, classes, source=None, *, path=None, evidence_citation=None):
-    if not reason.strip() or not adjudicator.strip():
+    if not isinstance(reason, str) or not reason.strip():
         raise ValueError("An adjudicator name and a reason are required.")
+    _require_reason(reason)
+    adjudicator = _identity(adjudicator)
     fingerprint = _fingerprint(cases, classes, source)
     decision = {"label": label, "reason": reason.strip(), "adjudicator": adjudicator.strip()}
     with _database(path, write=True) as db:
@@ -266,6 +315,8 @@ def adjudicate(round_id, case_id, label, reason, adjudicator, cases, classes, so
         _class(state, label)
         if len(state["submitted"]) != len(REVIEWERS):
             raise RoundConflict("Adjudication opens after both reviews have been submitted.")
+        _check_independence(state)
+        _check_person(state, None, adjudicator)
         if case_id not in _disagreements(state):
             raise RoundConflict("The reviewers agreed on this case. Their label is already the reference.")
         if label == "DISTRESS_LIQUIDATION":
@@ -301,6 +352,11 @@ def evaluation(cases, classes, source=None, *, path=None):
     result["submitted"] = state["submitted"]
     if len(state["submitted"]) != len(REVIEWERS):
         return {**result, "status": "LABELLING"}
+    try:
+        _check_independence(state)
+    except ValueError as error:
+        # Keep historical submissions readable. Never promote unverified labels.
+        return {**result, "status": "UNVERIFIED", "reason": str(error)}
     result["initial_labels"] = {reviewer: {case_id: review["label"] for case_id, review in labels.items()}
                                 for reviewer, labels in state["labels"].items()}
     pending = set(_disagreements(state)) - state["adjudications"].keys()

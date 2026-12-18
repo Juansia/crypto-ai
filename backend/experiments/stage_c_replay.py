@@ -11,8 +11,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app import entry, entry_hype, entry_sol, net, onchain, stage_b_evm
-from app.stage_c_evidence import provenance, immutable, canonical, SCHEMA
+from app import entry, entry_hype, entry_sol, net, onchain, stage_b_evm, reserve_flows
+from app.stage_c_evidence import provenance, immutable, canonical, digest, SCHEMA, WITNESS_VERSION
 from app.entry_ethereum import TRANSFER
 from experiments import annotation
 from experiments.intent_study import LIQUIDATION
@@ -26,6 +26,10 @@ METHOD = "Indexed calls before and after the transaction, checked against canoni
 
 class StreamError(Exception):
     """The cursor or active transaction could not be verified on this feed."""
+
+
+class BlockChanged(StreamError):
+    """The numbered replay invalidated the original receipt."""
 
 
 async def read_rpc(http, url, name, params):
@@ -46,46 +50,84 @@ async def read_rpc(http, url, name, params):
     return body["result"]
 
 
-def selected_wallet_log(events, asset, participants):
-    """Find a token owner whose full balance change can be read from the transaction logs."""
-    delta = {}
+def _address_word(value):
+    if not isinstance(value, str) or not re.fullmatch("0x0{24}[0-9a-f]{40}", value.lower()):
+        raise StreamError("Malformed reserve address word")
+    return value.lower()
+
+
+def _reserve_ledger(events, asset):
+    """Decode the reserve once. Retain both sides for choosing the independent balance check."""
+    legs = {}
     skip = set()
     asset = asset.lower()
-    participants = {topic.lower() for topic in participants}
-    linked = set(participants)
-    for event in events:
+    last_index = -1
+    counts = dict(zero_value=0, self_transfers=0, positive_transfers=0)
+    for position, event in enumerate(events):
         if event["address"].lower() != asset or event.get("removed"):
             continue
         topics = [topic.lower() for topic in event["topics"]]
         if topics and topics[0] == TRANSFER:
-            if len(topics) < 3:
+            if len(topics) != 3 or not re.fullmatch("0x[0-9a-fA-F]{64}", event.get("data") or ""):
                 raise StreamError("Malformed reserve Transfer log")
-            sender, receiver = topics[1:3]
-            # A participant may unwrap or forward everything. A direct counterparty
-            # can still witness the cursor. Never follow unrelated transfer chains.
-            if sender in participants or receiver in participants:
-                linked.update((sender, receiver))
+            sender, receiver = map(_address_word, topics[1:3])
+            index = int(event["logIndex"], 16) if "logIndex" in event else None
+            if index is not None:
+                if index <= last_index:
+                    raise StreamError("Ambiguous reserve Transfer log index")
+                last_index = index
             amount = int(event["data"], 16)
-            delta[sender] = delta.get(sender, 0) - amount
-            delta[receiver] = delta.get(receiver, 0) + amount
-        elif len(topics) == 2 and topics[0] in WRAP_EVENTS:
-            # A WETH deposit or withdrawal changes the reserve's balances without a Transfer record.
-            skip.add(topics[1])
-    candidates = [(k in participants, abs(v), k, v) for k, v in delta.items()
-                  if v and k not in skip and k in linked and int(k, 16)]
+            if amount == 0 or sender == receiver:
+                counts["self_transfers" if amount else "zero_value"] += 1
+                continue
+            counts["positive_transfers"] += 1
+            for owner, peer, value in ((sender, receiver, -amount), (receiver, sender, amount)):
+                legs.setdefault(owner, []).append(dict(receipt_position=position, log_index=index,
+                                                       peer="0x" + peer[-40:], delta_atomic=str(value)))
+        elif topics and topics[0] in WRAP_EVENTS:
+            if len(topics) != 2:
+                raise StreamError("Malformed reserve wrap log")
+            skip.add(_address_word(topics[1]))
+    return legs, skip, counts
+
+
+def _reserve_witness(events, asset, participants, account=None, *, ledger=None):
+    """Select one address and retain only the reserve movements used to verify its balance."""
+    legs, skip, _ = ledger if ledger is not None else _reserve_ledger(events, asset)
+    participants = {_address_word(topic) for topic in participants}
+    participants.discard("0x" + "0"*64)
+    addresses = sorted("0x" + p[-40:] for p in participants)
+    candidates = []
+    for owner, movements in legs.items():
+        net = sum(int(m["delta_atomic"]) for m in movements)
+        if not net or not int(owner, 16) or owner in skip:
+            continue
+        # A fallback address must be one hop away. Mixed flows would let an
+        # unrelated transfer supply the balance change used to prove the cursor.
+        if owner not in participants and any(m["peer"] not in addresses for m in movements):
+            continue
+        candidates.append((owner == account, owner in participants, abs(net), owner, net))
     if not candidates:
         raise StreamError("No unambiguous reserve transfer for a linked participant")
-    _, _, owner, amount = max(candidates)
-    return owner, amount
+    _, participant, _, owner, net = max(candidates)
+    proof = dict(version=WITNESS_VERSION, participants=addresses, movements=legs[owner],
+                 role="participant" if participant else "direct counterparty",
+                 scope="lending_account" if owner == account else "other_participant" if participant else "direct_counterparty")
+    return owner, net, proof
 
 
-async def snapshot(client, url, state, record, participants, transaction_count):
+def selected_wallet_log(events, asset, participants):
+    return _reserve_witness(events, asset, participants)[:2]
+
+
+async def snapshot(client, url, state, record, participants, transaction_count, *, ledger=None):
     block_hash = state["blockHash"]
     block = {"blockHash": block_hash, "requireCanonical": True}
     call = onchain.position_call(record["account"])
     if record["network"] == "hyperevm":
         call["to"] = entry_hype.POOL
-    owner, expected = selected_wallet_log(state["logs"], record["asset_contract"].lower(), participants)
+    owner, expected, proof = _reserve_witness(state["logs"], record["asset_contract"], participants,
+                                              onchain._topic(record["account"]), ledger=ledger)
     balance_call = {
         "to": record["asset_contract"], "data": "0x70a08231" + owner[2:]}
     boundary = int(state["transactionIndex"], 16)
@@ -143,8 +185,8 @@ async def snapshot(client, url, state, record, participants, transaction_count):
         raise StreamError("Indexed replay failed: " + " / ".join(failures))
     if selector == state["blockNumber"]:
         confirmed = await read_rpc(client, url, "eth_getBlockByNumber", [selector, False])
-        if confirmed["hash"].lower() != block_hash.lower():
-            raise StreamError("Block changed during numbered replay")
+        if not confirmed or (confirmed.get("hash") or "").lower() != block_hash.lower():
+            raise BlockChanged("Block changed during numbered replay")
     return {
         "block_id": block_hash, "tx_index": boundary, "pool": call["to"], "trace_input": call["data"],
         "method": method, "after_method": after_method, "cursor_check": cursor_check,
@@ -152,7 +194,7 @@ async def snapshot(client, url, state, record, participants, transaction_count):
         "before_boundary": before[1]["liquidation_status"], "after_boundary": after[1]["liquidation_status"],
         "before_output": before[0], "after_output": after[0],
         "stage_c_trace": {"contract": record["asset_contract"], "owner": "0x" + owner[-40:],
-                           "role": "participant" if owner in participants else "direct counterparty",
+                           **proof,
                            "receipt_delta_in_base_units": str(expected),
                            "before_atomic": str(before[2]), "after_atomic": str(after[2])},
     }
@@ -181,7 +223,7 @@ def storage_layout(implementation):
         return {"status": "missing or invalid artifact"}
 
 
-async def trace_case(client, url, row):
+async def trace_case(client, url, row, *, receipt_evidence=None):
     tx = row["tx_hash"]
     account = row["account"].lower()
     info = await read_rpc(client, url, "eth_getTransactionReceipt", [tx])
@@ -198,33 +240,63 @@ async def trace_case(client, url, row):
             or any(source.get(k) is not None and source[k].lower() != block["hash"].lower() for source in (row, row.get("evidence") or {}, row.get("provenance") or {})
                    for k in ("pre_state_block_hash", "block_hash"))):
         raise StreamError("Canonical block or transaction order differs from the receipt or frozen case")
+    if "event_time" in row and (block.get("timestamp") is None or
+            int(block["timestamp"], 16) != entry.timestamp(row["event_time"]).timestamp()):
+        raise StreamError("Canonical block time differs from the frozen event")
     asset = onchain._topic(row["asset_contract"])
     owner = onchain._topic(account)
     participants = {owner}
     actions, liquidations = [], []
+    last_log = -1
     for event in info["logs"]:
-        if event["address"].lower() != pool.lower() or event.get("removed"):
+        if event.get("removed"):
+            raise StreamError("Receipt contains a removed log")
+        if (event.get("transactionHash", tx).lower() != tx.lower()
+                or event.get("blockHash", info["blockHash"]).lower() != info["blockHash"].lower()
+                or "blockTimestamp" in event and int(event["blockTimestamp"], 16) != int(block["timestamp"], 16)
+                or int(event.get("blockNumber", info["blockNumber"]), 16) != row["block"]
+                or int(event.get("transactionIndex", info["transactionIndex"]), 16) != index):
+            raise StreamError("Log does not belong to the frozen transaction")
+        if "logIndex" in event:
+            log_index = int(event["logIndex"], 16)
+            if log_index <= last_log:
+                raise StreamError("Duplicate or unordered receipt log index")
+            last_log = log_index
+        if event["address"].lower() != pool.lower():
             continue
         topics = [t.lower() for t in event["topics"]]
         if len(topics) == 4 and topics[0] == LIQUIDATION and topics[3] == owner:
             liquidations.append(int(event["logIndex"], 16))
             if asset not in topics[1:3]:
                 continue
-            kind = "liquidated"
             # The liquidator is the third unindexed ABI word.
-            participants.add("0x" + event["data"][130:194].lower())
+            participant = _address_word("0x" + event["data"][130:194])
+            action = dict(log_index=int(event["logIndex"], 16), action="liquidated",
+                          participant_role="liquidator", participant="0x" + participant[-40:])
         elif len(topics) >= 3 and topics[0] in onchain.EVENTS and topics[1:3] == [asset, owner]:
-            kind = onchain.EVENTS[topics[0]][0]
-            if kind in ("supply", "borrow"):
-                participants.add(event["data"][:66].lower())
-            elif len(topics) >= 4:
-                participants.add(topics[3])
+            action = reserve_flows.pool_action(event, onchain.EVENTS[topics[0]][0])
         else:
             continue
-        actions.append({"log_index": int(event["logIndex"], 16), "action": kind})
+        participants.add(onchain._topic(action["participant"]))
+        actions.append(action)
     if not actions:
         raise StreamError("No linked pool event for this wallet and reserve")
-    result = await snapshot(client, url, info, row, participants, len(block["transactions"]))
+    ledger = _reserve_ledger(info["logs"], row["asset_contract"])
+    if receipt_evidence is not None:
+        # A linked receipt remains observable even if the provider lacks indexed state.
+        # Its transfer evidence must never substitute for the position replay.
+        legs, wrapped, counts = ledger
+        flow = reserve_flows.capture(
+            row, info, actions, legs.get(owner, []), owner in wrapped, counts)
+        if "event_time" in row:
+            reserve_flows.verify(flow, provenance(row))
+        receipt_evidence["reserve_flow"] = flow
+    try:
+        result = await snapshot(client, url, info, row, participants, len(block["transactions"]), ledger=ledger)
+    except BlockChanged:
+        if receipt_evidence is not None:
+            receipt_evidence.pop("reserve_flow", None)
+        raise
     async def rpc(method, params):
         try:
             return await read_rpc(client, url, method, params)
@@ -239,12 +311,27 @@ async def trace_case(client, url, row):
 
 
 def solana_evidence(row, block, tx, match):
+    from app.solana_flows import vault_flows
+
     events = match["target_events"]
-    groups = tx["meta"].get("innerInstructions")
-    if groups is None or len({g["index"] for g in groups}) != len(groups):
+    if not isinstance(tx["meta"].get("innerInstructions"), list):
         raise StreamError("Incomplete or ambiguous inner instruction order")
+    signatures = tx["transaction"].get("signatures")
+    route = {"market": entry_sol.MARKET, "asset_contract": entry_sol.ASSET_CONTRACT,
+             "network": entry_sol.NETWORK, "protocol": entry_sol.PROTOCOL}
+    if (tx["meta"].get("err") is not None or
+            (signatures is not None and (not signatures or signatures[0] != row["tx_hash"])) or
+            ("slot" in row and tx.get("slot") != row["slot"]) or
+            any(r.get(k, v) != v for r in (row, match) for k, v in route.items()) or
+            any(k in row and k in match and row[k] != match[k] for k in ("account", "slot", "tx_hash"))):
+        raise StreamError("Finalized transaction does not match the linked Solana case")
     if block["signatures"].count(row["tx_hash"]) != 1 or not block.get("blockhash"):
         raise StreamError("Ambiguous finalized signature order")
+    if "event_time" in row:
+        stamp = tx.get("blockTime")
+        if (type(stamp) is not int or stamp != entry.timestamp(row["event_time"]).timestamp()
+                or block.get("blockTime") not in (None, stamp)):
+            raise StreamError("Finalized time differs from the frozen Solana event")
     index = block["signatures"].index(row["tx_hash"])
     prior = row.get("provenance") or {}
     if (row.get("transaction_index") not in (None, index) or prior.get("tx_index") not in (None, index)
@@ -256,44 +343,22 @@ def solana_evidence(row, block, tx, match):
                                               "inner_instruction_index", "instruction_amount_raw") if k in old)
             for old, new in zip(frozen, events))):
         raise StreamError("Finalized instructions differ from frozen evidence")
-    # Compare the same vault on both sides. Missing balances are unknown, never zero.
-    keys = tx["transaction"]["message"].get("accountKeys", [])
-    keys = [k.get("pubkey") if isinstance(k, dict) else k for k in keys]
-    def balance(side):
-        rows = [r for r in tx["meta"].get(side) or [] if r.get("mint") == entry_sol.ASSET_CONTRACT
-                and 0 <= r["accountIndex"] < len(keys) and keys[r["accountIndex"]] == entry_sol.LIQUIDITY_VAULT]
-        if len(rows) == 1 and rows[0]["uiTokenAmount"]["decimals"] == 9:
-            return int(rows[0]["uiTokenAmount"]["amount"])
-    before, after = balance("preTokenBalances"), balance("postTokenBalances")
-    delta = str(after - before) if None not in (before, after) else None
-    # Preserve execution order, including nested token transfers under a router.
-    # The vault covers the entire transaction, possibly involving several owners.
-    outer = tx["transaction"]["message"]["instructions"]
-    inner = {g["index"]: g["instructions"] for g in groups}
-    if any(type(i) is not int or not 0 <= i < len(outer) for i in inner):
-        raise StreamError("Invalid parent instruction index")
-    transfers = []
-    for i, parent in enumerate(outer):
-        for j, ix in enumerate([parent, *inner.get(i, [])]):
-            parsed = ix.get("parsed") or {}
-            if (ix.get("programId") != "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-                    or not isinstance(parsed, dict) or parsed.get("type") not in ("transfer", "transferChecked")):
-                continue
-            info = parsed["info"]
-            direction = int(info["destination"] == entry_sol.LIQUIDITY_VAULT) - int(info["source"] == entry_sol.LIQUIDITY_VAULT)
-            if direction:
-                amount = int(info["amount"] if parsed["type"] == "transfer" else info["tokenAmount"]["amount"])
-                transfers.append({"outer": i, "inner": j-1 if j else None, "lamports": str(direction * amount)})
-    matched = (sum(int(t["lamports"]) for t in transfers) == int(delta)) if transfers and delta is not None else None
+    try:
+        flows = vault_flows(tx, events, row.get("account", match.get("account")))
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError) as error:
+        raise StreamError(f"Invalid vault evidence: {error}") from error
     return {"finality_or_receipt_verified": True, "block_hash": block["blockhash"], "tx_index": index,
-            "ordered_instructions": events, "vault_net_lamports": delta,
-            "vault_transfers": transfers, "post_tx_receipt_delta_match": matched is True,
-            "vault_transfers_match": matched}
+            "ordered_instructions": events, **flows}
 
 
 async def reconstruct_cases(symbol, original, url):
-    if any(row.get("network") != entry.ROUTES[symbol][0] for row in original):
-        raise ValueError("Case network differs from asset route")
+    network, protocol, reserve = entry.ROUTES[symbol]
+    for row in original:
+        asset = row.get("asset_contract", "")
+        if network != "solana":
+            asset = asset.lower()
+        if (row.get("network"), row.get("protocol"), asset) != (network, protocol, reserve):
+            raise ValueError("Case network, protocol or reserve differs from asset route")
     updated = []
     items = []
     source_name = "Solana finalized RPC" if symbol == "SOL" else urlparse(url).hostname
@@ -309,7 +374,7 @@ async def reconstruct_cases(symbol, original, url):
         for row in original:
             packet = row.copy()
             card = {k: row[k] for k in ("case_id", "tx_hash", "account", "block", "slot", "event_time") if k in row}
-            sol_order = {}
+            receipt_evidence = {}
             try:
                 if symbol == "SOL":
                     options = {"commitment": "finalized", "maxSupportedTransactionVersion": 0}
@@ -319,13 +384,16 @@ async def reconstruct_cases(symbol, original, url):
                     match = next((c for c in linked if c["account"] == row["account"] and c["slot"] == row["slot"]), None)
                     if not match or any(e["outer_instruction_index"] is None for e in match["target_events"]):
                         raise StreamError("Finalized transaction does not confirm frozen owner and reserve")
+                    receipt_evidence = solana_evidence(row, block, tx, match)
                     packet["target_events"] = match["target_events"]
-                    sol_order = solana_evidence(row, block, tx, match)
                     raise StreamError("Missing finalized ordered obligation, reserve and oracle account versions")
                 if chain_error:
                     raise StreamError(chain_error)
-                item = await trace_case(client, url, row)
-                packet["provenance"] = provenance(row, item)
+                item = await trace_case(client, url, row, receipt_evidence=receipt_evidence)
+                flow = receipt_evidence.pop("reserve_flow")
+                audit = provenance(row, item)
+                reserve_flows.verify(flow, audit)
+                packet["provenance"] = {**audit, "reserve_flow": flow}
                 card.update(status="replayed", **item)
                 packet.update(pre_state=card["before"], pre_state_exact=True,
                               pre_state_method=METHOD,
@@ -336,7 +404,7 @@ async def reconstruct_cases(symbol, original, url):
                     packet.pop(key, None)
             except (StreamError, ValueError, KeyError, IndexError, TypeError, AttributeError, httpx.HTTPError) as error:
                 card.update(status="unavailable", detail=str(error) if isinstance(error, (StreamError, ValueError, KeyError, IndexError)) else type(error).__name__)
-                packet["provenance"] = {**provenance(row, reason=card["detail"]), **sol_order}
+                packet["provenance"] = {**provenance(row, reason=card["detail"]), **receipt_evidence}
                 packet.update(pre_state_exact=False, review_final=False, pre_state_error=card["detail"],
                               pre_state_status=packet["provenance"]["state_status"])
                 packet.pop("review_label", None)
@@ -347,14 +415,14 @@ async def reconstruct_cases(symbol, original, url):
     return updated, items, source_name
 
 
-async def replay(cohort, url, output, symbol="ETH", observed_at=None):
-    _, _, start = entry.saved_inputs(symbol, cohort)
-    updated, items, source_name = await reconstruct_cases(symbol, start["cases"], url)
-    pinned = entry.freeze(symbol, updated)
+def replay_report(symbol, cohort, pinned, updated, items, source_name, observed_at=None):
+    """Use the same completion clock and evidence format for a fresh web or CLI reconstruction."""
     state = entry.saved_inputs(symbol, pinned)
     read = annotation.evaluation(*state, path=entry.round_path(symbol, pinned))
     rows = entry.historical_cases(symbol, {"cases": updated, "cohort": pinned})
-    report = {"schema_version": SCHEMA, "saved_at_utc": observed_at or datetime.now(timezone.utc).isoformat(), "asset": symbol,
+    completed = datetime.now(timezone.utc).isoformat()
+    report = {"schema_version": SCHEMA, "saved_at_utc": completed, "completed_at_utc": completed,
+              "observed_at": observed_at, "asset": symbol,
               "source_cohort": cohort, "trace_cohort": pinned, "provider": source_name,
               "method": "Finalized instruction order and reserve vault balances" if symbol == "SOL" else METHOD,
               "exact_in_this_run": sum(c["status"] == "replayed" for c in items),
@@ -362,9 +430,18 @@ async def replay(cohort, url, output, symbol="ETH", observed_at=None):
               "qualifying_positions": sum(row["pre_state_exact"] and row["review_final"] for row in rows),
               "review_status": read["status"], "labels_by_reviewer": read["counts"],
               "cases": items}
+    report["receipt_hash"] = digest(report)
+    return report
+
+
+async def replay(cohort, url, output, symbol="ETH", observed_at=None):
+    _, _, start = entry.saved_inputs(symbol, cohort)
+    updated, items, source_name = await reconstruct_cases(symbol, start["cases"], url)
+    pinned = entry.freeze(symbol, updated)
+    report = replay_report(symbol, cohort, pinned, updated, items, source_name, observed_at)
     output.parent.mkdir(exist_ok=True, parents=True)
     immutable(output, canonical(report) + "\n")
-    print(f'{report["exact_in_this_run"]}/{len(rows)} traced; {pinned}')
+    print(f'{report["exact_in_this_run"]}/{len(updated)} traced · {pinned}')
 
 
 if __name__ == "__main__":

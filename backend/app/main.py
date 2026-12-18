@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from . import config, entry, eth_prediction, facts, llm, memory, net, onchain, pipeline, wallet
 from .assets import ASSETS, related_markets
 from . import market_grade, question_scope, stage_a_roles
+from . import observation_cutoff
 from .debate_context import load_llmlingua2
 from .stage_a_snapshot import freeze as freeze_market_snapshot
 
@@ -147,7 +148,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
             except asyncio.TimeoutError:
                 prediction = {"series": eth_prediction.SERIES, "status": "unavailable"}
             payload = {**payload, "eth_prediction": prediction,
-                       "as_of": datetime.now(timezone.utc).isoformat(timespec="milliseconds")}
+                       "as_of": datetime.now(timezone.utc).isoformat()}
         if mode == "analogues":   # needs the table built by: python -m app.memory
             payload["analogues"] = await memory.retrieve(
                 state.db, symbol, payload["technical"]["1d"], datetime.fromisoformat(payload["as_of"]))
@@ -157,6 +158,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
             payload["stage_a"] = {**payload.get("stage_a", {}), **freeze_market_snapshot(payload)}
         if chain is not None:
             payload["stage_a"]["lending_sources"] = chain
+            observation_cutoff.check_snapshot(payload)
         events = [("facts", payload)]
         yield "facts", payload
         options = {} if mode == "single" else {"profile": profile, "compressor": state.compressor}
@@ -171,7 +173,7 @@ async def _analysis_events(symbol: str, question: str, mode: str, profile: str, 
                     data["market_grade"] = market_grade.grade(data.get("trade_decision"), inputs, market_grade.ZONED)
             events.append((name, data))
             yield name, data
-    except (httpx.HTTPError, llm.LLMError, asyncpg.PostgresError) as error:
+    except (httpx.HTTPError, llm.LLMError, asyncpg.PostgresError, observation_cutoff.CutoffError) as error:
         yield "error", {"message": str(error) or repr(error), "token_usage": usage.summary()}
         return
 
@@ -223,7 +225,8 @@ async def entry_cases(symbol: str, cohort: str | None = None):
 
 
 @app.post("/api/entry/{symbol}/cohorts/{discovery_id}")
-async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str = "pilot_v1", reconstruct: bool = False):
+async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str = "pilot_v1",
+                             reconstruct: bool = False, include_replay: bool = False):
     if policy_version not in entry.POLICIES:
         raise HTTPException(422, "Unknown entry policy")
     symbol = _entry_symbol(symbol)
@@ -232,14 +235,22 @@ async def freeze_entry_cases(symbol: str, discovery_id: str, policy_version: str
     cases = await app.state.redis.get(f"entry:discovery:{symbol}:{discovery_id}")
     if not cases and not entry.round_path(symbol, discovery_id).exists():
         raise HTTPException(409, "This case selection expired. Load the cases again.")
-    from experiments.stage_c_replay import reconstruct_cases, DEFAULT_POOL_SOURCE, StreamError
+    from experiments.stage_c_replay import reconstruct_cases, replay_report, DEFAULT_POOL_SOURCE, StreamError
     try:
         rows = json.loads(cases) if cases else entry.saved_inputs(symbol, discovery_id)[2]["cases"]
+        items = None
         if reconstruct or policy_version in ("proposed_v1", "risk_v4"):
             from . import entry_hype
             url = entry_hype._url() if symbol == "HYPE" else (config.AAVE_PRESTATE_RPC_URL or DEFAULT_POOL_SOURCE)
-            rows, _, _ = await reconstruct_cases(symbol, rows, url)
-        return {"cohort": entry.freeze(symbol, rows)}
+            rows, items, provider = await reconstruct_cases(symbol, rows, url)
+        pinned = entry.freeze(symbol, rows)
+        response = {"cohort": pinned}
+        if include_replay and items:
+            from .stage_c_evidence import canonical
+            report = replay_report(symbol, discovery_id, pinned, rows, items, provider)
+            # Keep bytes stable. A browser round trip can change numbers covered by the digest.
+            response["replay_json"] = canonical(report) + "\n"
+        return response
     except (StreamError, httpx.HTTPError, asyncio.TimeoutError, onchain.ChainError) as error:
         raise HTTPException(502, "Historical replay provider unavailable.") from error
     except (ValueError, KeyError) as error:
@@ -273,6 +284,7 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
             risks = await entry.wallet_reads(app.state.http, app.state.redis, symbol, data["cases"])
         except Exception as error:
             data["error"] = str(error) or "Lending request timed out"
+        risks = observation_cutoff.wallets_at_cutoff(risks, datetime.now(timezone.utc))
         chain = entry.debate_inputs(data["cases"], risks, data.get("cohort"))
         yield _event("progress", {"stage": "A", "message": "Checking market facts and running the paper debate."})
         try:
@@ -302,8 +314,7 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         yield _event("market", market)
         decision_time = datetime.now(timezone.utc)
         original = risks
-        risks = [entry.current_read(r, int(entry.timestamp(r["chain_time"]).timestamp()), decision_time)
-                 if r.get("usable") and r.get("chain_time") else r for r in risks]
+        risks = observation_cutoff.wallets_at_cutoff(risks, decision_time)
         expired = [r["case_id"] for old, r in zip(original, risks) if old.get("usable") and not r.get("usable")]
         if expired:
             data["freshness_warning"] = {
@@ -319,7 +330,7 @@ async def run_entry(symbol: str, cohort: str | None = None, policy_version: str 
         result = entry.decision(market, cases, risks, policy_version)
         yield _event("result", {**result, "freshness_warning": data.get("freshness_warning"), "symbol": symbol, "network": entry.ROUTES[symbol][0],
                                 "protocol": entry.ROUTES[symbol][1], "cases": cases, "error": data.get("error"),
-                                "started_at": started.isoformat(), "decision_at": datetime.now(timezone.utc).isoformat()})
+                                "started_at": started.isoformat(), "decision_at": decision_time.isoformat()})
 
     return StreamingResponse(stream(), media_type="text/event-stream")
 
@@ -381,6 +392,7 @@ class Label(BaseModel):
 
 class Submission(BaseModel):
     round_id: int
+    reviewer_id: str
 
 
 class Adjudication(BaseModel):
@@ -434,7 +446,8 @@ def intent_label_save(reviewer: str, case_id: str, body: Label, asset: str | Non
 
 @app.post("/api/intent-labels/{reviewer}/submission")
 def intent_label_submit(reviewer: str, body: Submission, asset: str | None = None, cohort: str | None = None):
-    return {"submitted_at": _annotation_request(annotation.submit, reviewer, body.round_id, asset=asset, cohort=cohort)}
+    return {"submitted_at": _annotation_request(annotation.submit, reviewer, body.round_id,
+                                                 asset=asset, cohort=cohort, identity=body.reviewer_id)}
 
 
 @app.get("/api/intent-adjudication")

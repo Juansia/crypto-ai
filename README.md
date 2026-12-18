@@ -82,6 +82,20 @@ python -m experiments.prepare_window experiments/results/window01
 
 These commands contact public market and blockchain services. They run the fixed rules only. Model calls are separate. The historical readiness audit uses a specific private archive and cannot be reproduced with the source checkout alone. Raw observations, review databases, completed submissions and analyst answer keys stay outside the repository.
 
+## Evidence and reproducibility
+
+New Stage C reconstructions include a downloadable replay. The [transfer guide](STAGE_C_REPLAY.md#transfer-evidence) explains how to read direct account movements, compare reserve transfers with Cryo exports and apply time-bounded GraphSense labels. Solana records distinguish vault activity from the sampled account. Transfer amounts and labels earn no recommendation points.
+
+The study records when observations became available, compares factual support across methods, measures how recommendations change when evidence is removed and exports separate analyst and coordinator materials. Keep raw replays local because they contain wallet and transaction identifiers.
+
+To run the transfer and cutoff tests from `backend` without provider requests, use
+
+```powershell
+python -m pytest -q tests/test_stage_c_flows.py tests/test_stage_c_pool_audit.py tests/test_stage_c_cryo.py tests/test_solana_flows.py tests/test_flow_labels.py tests/test_observation_cutoff.py
+```
+
+Synthetic inputs cover transfer matching and tampering. The pilot comparisons also run when the corresponding private archives are present.
+
 ## Experiment audits
 
 The supplementary Kalshi runners replay each supplemental snapshot using only records available before its decision cutoff. Audit records include both evidence hashes and counts of excluded records. In the single benchmark, inspect `cutoff_audits/SYMBOL.json`. Series runs embed `cutoff_audit` in each successful enriched input's run record. Batch summaries report usable pairs separately for verdicts, provider tokens and human claim support.

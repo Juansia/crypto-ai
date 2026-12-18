@@ -102,7 +102,8 @@ def test_from_coin_selection_to_after_independent_review(symbol, tmp_path, monke
             saved = client.put(path + "/" + case["id"], params=scope, json={
                 "round_id": view["round_id"], "label": "REFINANCING", "evidence": "fixture"})
             assert saved.status_code == 200
-        assert client.post(path + "/submission", params=scope, json={"round_id": view["round_id"]}).status_code == 200
+        assert client.post(path + "/submission", params=scope, json={
+            "round_id": view["round_id"], "reviewer_id": reviewer}).status_code == 200
         if reviewer == "A":
             assert result(client, symbol, new)["score"] is None
     scored = result(client, symbol, new)

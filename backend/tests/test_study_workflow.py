@@ -46,7 +46,7 @@ def test_evaluation_uses_adjudication_and_excludes_legacy_state(tmp_path, monkey
         for case in inputs[0]:
             label = "DELEVERAGING" if reviewer == "A" else "REFINANCING"
             annotation.save_label(reviewer, round_id, case["id"], label, "Evidence recorded", *inputs)
-        annotation.submit(reviewer, round_id, *inputs)
+        annotation.submit(reviewer, round_id, *inputs, identity=reviewer)
 
     study.evaluate()
     report = json.loads((tmp_path / "intent_study.json").read_text())

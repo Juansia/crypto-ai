@@ -135,7 +135,7 @@ export default function AdjudicationPage() {
                 <textarea name="reason" rows={3} required disabled={saving} className="rounded-md border border-rule bg-paper px-3 py-2 font-normal" />
               </label>
               <label className="grid gap-1 text-sm font-semibold">
-                Adjudicator name or ID
+                Assigned adjudicator ID (must differ from both reviewers)
                 <input value={adjudicator} onChange={(event) => setAdjudicator(event.target.value)} required disabled={saving} className="rounded-md border border-rule bg-paper px-3 py-2 font-normal" />
               </label>
               <button type="submit" disabled={saving} className="justify-self-start rounded-md bg-ink px-4 py-2 text-sm font-semibold text-surface disabled:opacity-50">Record final decision</button>

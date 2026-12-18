@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { entryCases, freezeCases, runEntry } from "./api.js";
 import { usd } from "./format.js";
 import MarketGrade from "./MarketGrade.jsx";
+import StageCFlows from "./StageCFlows.jsx";
 import RiskReview, { DebateMode } from "./RiskReview.jsx";
 import TokenUsage from "./TokenUsage.jsx";
 
@@ -46,7 +47,8 @@ function WalletRisk({ risk, result }) {
 }
 
 function saveJson(filename, data) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const content = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -76,6 +78,27 @@ function Stage({ letter, title, max, points, current, children }) {
   </li>;
 }
 
+function BalanceCheck({ account, witness }) {
+  if (!witness?.owner) return null;
+  const sameAccount = witness.owner.toLowerCase() === account?.toLowerCase();
+  const scope = sameAccount ? "Lending account" :
+    witness.scope === "other_participant" ? "Other pool participant" :
+    witness.scope === "direct_counterparty" ? "Direct counterparty" : "Other address";
+  return <div className="my-2 rounded-md border border-rule p-3 text-sm">
+    <p className="font-semibold">Balance check · {scope}</p>
+    <p title={witness.owner}>{short(witness.owner)} · Net change {witness.receipt_delta_in_base_units} base units</p>
+    {!sameAccount && <p className="mt-1 text-ink-2">This balance helps verify transaction order. It does not establish who controls either address.</p>}
+    {witness.movements?.length ? <details className="mt-1">
+      <summary className="cursor-pointer">Inspect reserve transfers ({witness.movements.length})</summary>
+      <p>Balance in base units · {witness.before_atomic} → {witness.after_atomic}</p>
+      <ul>{witness.movements.map(m => <li key={m.receipt_position} title={m.peer}>
+        {m.log_index == null ? `Receipt position ${m.receipt_position}` : `Log ${m.log_index}`} · {m.delta_atomic.startsWith("-")
+          ? `Sent ${m.delta_atomic.slice(1)} to` : `Received ${m.delta_atomic} from`} {short(m.peer)}
+      </li>)}</ul>
+    </details> : <p className="text-ink-2">The archived check has no transfer list for independent verification.</p>}
+  </div>;
+}
+
 function Reconstruction({ item, score }) {
   const audit = item.provenance;
   const trace = audit?.trace;
@@ -88,10 +111,11 @@ function Reconstruction({ item, score }) {
       {score && <strong> · {score.points ?? "Pending"}/4</strong>}</summary>
     {score && <p>{score.reason}</p>}
     <p className="break-all">{item.tx_hash}</p>
-    <p>{sol ? "Slot" : "Block"} {item.slot ?? item.block ?? "unknown"} · Transaction index {audit?.tx_index ?? "unknown"}</p>
+    <p>{sol ? "Slot" : "Block"} {item.slot ?? item.block ?? "unknown"} · Transaction index {audit?.tx_index ?? audit?.reserve_flow?.transaction_index ?? "unknown"}</p>
+    <StageCFlows item={item} />
     {trace?.before && trace?.after && <>
-      <p>{trace.method ?? "Indexed replay"} · Receipt transfer matched</p>
-      {trace.stage_c_trace?.role && <p>Balance check · {trace.stage_c_trace.role} {short(trace.stage_c_trace.owner)}</p>}
+      <p>{trace.method ?? "Indexed replay"} · {audit.post_tx_receipt_delta_match === true ? "Receipt delta matched" : "Receipt delta unverified"}</p>
+      <BalanceCheck account={item.account} witness={trace.stage_c_trace} />
       <table className="w-full text-left text-xs tabular-nums"><thead><tr><th>Position</th><th>Before</th><th>After</th></tr></thead>
         <tbody>{[["Collateral", "collateral_usd"], ["Debt", "debt_usd"], ["Health", "health_factor"]].map(([name, key]) =>
           <tr key={key}><th>{name}</th>{["before", "after"].map(side => {
@@ -104,8 +128,8 @@ function Reconstruction({ item, score }) {
     {audit?.ordered_instructions?.map((ix, i) => <p key={i}>Instruction {ix.outer_instruction_index}
       {ix.inner_instruction_index != null && "." + ix.inner_instruction_index} · {ix.action}
       {ix.instruction_amount_raw != null && " · raw argument " + ix.instruction_amount_raw}</p>)}
-    {audit?.ordered_instructions && <p>Whole transaction · Reserve vault change {audit.vault_net_lamports == null ? "unknown" : audit.vault_net_lamports + " lamports"}</p>}
-    {audit?.ordered_instructions && <p>Vault transfers · {audit.vault_transfers_match == null ? "Insufficient evidence" : audit.vault_transfers_match ? "Matched the balance change" : "Balance mismatch"}</p>}
+    {audit?.ordered_instructions && !audit.vault_flow && <p>Whole transaction · Reserve vault change {audit.vault_net_lamports == null ? "unknown" : audit.vault_net_lamports + " lamports"}</p>}
+    {audit?.ordered_instructions && <p>Vault transfers · {audit.vault_transfers_match == null ? "Insufficient evidence" : audit.vault_transfers_match ? "Matched the balance change" : "Balance mismatch"}. This check covers the whole vault and cannot establish the borrower’s position.</p>}
     {audit?.failure_reason && <p>{audit.failure_reason}</p>}
     {!sol && /^0x[0-9a-f]{64}$/i.test(item.tx_hash) && <p>Optional Foundry check with ETH_RPC_URL set to the correct chain<br/><code className="break-all">cast run {item.tx_hash}</code></p>}
   </details>;
@@ -116,6 +140,7 @@ export function CaseEvidence({ item }) {
     <p className="font-semibold">{item.protocol} · {item.network} · {item.event_time}</p>
     <p className="mt-1 break-all">Account {item.account}</p>
     <p className="break-all">Transaction {item.tx_hash}</p>
+    <StageCFlows item={item} />
     <p className="mt-1">Pre-transaction position {item.archival_prestate ? "supplied by the archive researcher" : item.pre_state_exact || item.provenance?.state_status === "exact" ? "available from the provider" : "unverified"}</p>
     {item.source_url?.startsWith("https://") && <a className="underline" href={item.source_url} target="_blank" rel="noreferrer">Open source transaction</a>}
     <details className="mt-2"><summary className="cursor-pointer">Source evidence and identifiers</summary>
@@ -128,6 +153,7 @@ export default function EntryWorkflow({ symbol }) {
   const storageKey = "entry-cohort-" + symbol;
   const [cohort, setCohort] = useState(() => (initial.get("entry") === symbol && initial.get("cohort")) || localStorage.getItem(storageKey));
   const [selection, setSelection] = useState(null);
+  const [replayFile, setReplayFile] = useState(null);
   const [policy, setPolicy] = useState("risk_v4");
   const [profile, setProfile] = useState("trading_agents");
   const variable = policy === "risk_v4";
@@ -161,13 +187,15 @@ export default function EntryWorkflow({ symbol }) {
     try {
       if (action === "freeze" || replay) {
         const saved = await freezeCases(symbol, cohort || selection.discovery_id, signal, policy, replay);
-        const data = await entryCases(symbol, saved.cohort, signal);
         if (!signal.aborted) {
           remember(saved.cohort);
+          setReplayFile(saved.replay_json ? { symbol, cohort: saved.cohort, text: saved.replay_json } : null);
           setResult(null);
+          setSelection(null);
           setMarket(null);
-          setSelection(data);
         }
+        const data = await entryCases(symbol, saved.cohort, signal);
+        if (!signal.aborted) setSelection(data);
       } else if (action === "cases") {
         setResult(null);
         setMarket(null);
@@ -253,6 +281,7 @@ export default function EntryWorkflow({ symbol }) {
         <p className="font-semibold">{variable ? "0–4 points per verified transaction" : proposed ? "Five finalized exact reviews required" : "4 points per exact pre-transaction position with a final label"}</p>
         {variable && <p>Liquidation headroom earns up to 1 point before the transaction and 3 after it. Debt-free positions earn full credit. The subtotal includes completed cases only.</p>}
         {selection && <p>{cases.filter(c => c.provenance?.state_status === "exact").length} verified replays · {cases.filter(c => c.review_final).length} final reviews</p>}
+        {cases.length > 0 && <p>{cases.filter(c => c.provenance?.reserve_flow || c.provenance?.vault_flow).length} / {cases.length} cases have {symbol === "SOL" ? "vault" : "account"} transfer records</p>}
         {result && <p>{result.reviewed_cases} / 5 cases meet both requirements.</p>}
         {(cohort || selection?.discovery_id) && <>
           <button className={button} disabled={!!status} onClick={() => run("replay")}>Reconstruct five transactions</button>
@@ -262,10 +291,15 @@ export default function EntryWorkflow({ symbol }) {
         {cases.map(item => <Reconstruction key={item.case_id} item={item} score={result?.history_breakdown?.[item.case_id]} />)}
         {cohort && <>
           <p>Frozen cohort {cohort.slice(0, 8)}</p>
+          {replayFile?.symbol === symbol && replayFile.cohort === cohort && <div>
+            <button type="button" className="font-semibold underline" onClick={() =>
+              saveJson(`${symbol}-${cohort.slice(0, 8)}-replay.json`, replayFile.text)}>Download Stage C replay</button>
+            <p className="text-xs text-ink-2">Save before leaving this page for offline transfer checks. Contains account and transaction details.</p>
+          </div>}
           <div className="flex flex-wrap gap-3">{["label-A", "label-B", "adjudicate"].map((page, index) =>
             <a className="underline" key={page} href={"#" + page + scope}>{["Reviewer A", "Reviewer B", "Agreement and adjudication"][index]}</a>)}</div>
           <button className={button} disabled={!!status} onClick={() => {
-            remember(null); setSelection(null); setMarket(null); setResult(null); setError("");
+            remember(null); setReplayFile(null); setSelection(null); setMarket(null); setResult(null); setError("");
           }}>Use a fresh cohort</button>
         </>}
       </Stage>
@@ -280,9 +314,10 @@ export default function EntryWorkflow({ symbol }) {
       {result && <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
         <span>Decision time · <time>{result.decision_at}</time></span>
         <button className="underline" onClick={() => saveJson(`${symbol}-entry-${result.decision_at.replace(/:/g, "-")}.json`, {
+          origin: "interactive", schema_version: "interactive_entry_v1",
           result, market, wallets: selection?.wallets, cohort: selection?.cohort ?? null, discovery_id: selection?.discovery_id ?? null,
           reserve: cases[0]?.asset_contract, lending_source: selection?.source, discovery_note: selection?.reason,
-        })}>Download run for replay</button>
+        })}>Download interactive run for replay</button>
       </div>}
     </div>
     {cases.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer font-semibold">Inspect case dates, wallet risk and review evidence</summary>

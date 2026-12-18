@@ -6,6 +6,26 @@ from experiments import debate_risk_eval as debate, empirical_readiness as study
 from app.stage_a_artifacts import digest
 
 
+def test_default_audit_also_codes_analyst_material(tmp_path, monkeypatch):
+    from test_evidence_removal import packet
+    from app.stage_c_evidence import canonical
+
+    data = packet()
+    data["wallets"][0]["account"] = data["cases"][0]["account"] = "private-account"
+    data["cases"][0]["provenance"]["account"] = "private-account"
+    monkeypatch.setattr(study, "BASE", tmp_path)
+    trace = tmp_path/"stage_c_v1/ETH/replay.json"
+    trace.parent.mkdir(parents=True)
+    trace.write_text("{}")
+    monkeypatch.setattr(study.policy, "export", lambda pilot, trace, policy, path: path.write_text(canonical(data)))
+    out = tmp_path/"audit"
+    study.analyst_kit(out)
+    blind, = (out/"analyst").glob("*.json")
+    assert blind.name.startswith("case-") and "private-account" not in blind.read_text()
+    assert "private-account" in (out/"coordinator/linkage.json").read_text()
+    assert "analyst_id" in (out/"analyst/responses.csv").read_text()
+
+
 def test_primary_contrast_is_paired_by_date():
     row = dict(date="2026-12-14", reference="reject",
                predictions=dict(debate_market="approve", debate_fused="reject"))

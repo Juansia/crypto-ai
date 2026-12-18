@@ -1,0 +1,25 @@
+{
+  "checked_on": "2026-12-03",
+  "aave": {
+    "address_book": "https://github.com/aave-dao/aave-address-book/blob/abbbf4a4046af0881317bf1fcaeb31b1722f5c91/src/AaveV3Ethereum.sol",
+    "sha256": "ffeba816559cfbfd10e953a98c78028ea815810a16a4df3e8153464ea9170cb9",
+    "interface": "https://github.com/aave-dao/aave-v3-origin/blob/8305565ae342f1773c42cd2e4593f175fe5968a0/src/contracts/interfaces/IPool.sol",
+    "interface_sha256": "ee58bacafc0b033adeaf673da3b08130d9f3a9a3eb563f7f19a03240e488eba7"
+  },
+  "hyperlend": {
+    "registry": "https://docs.hyperlend.finance/developer-documentation/contract-addresses",
+    "interface": "https://github.com/hyperlendx/hyperlend-core/blob/b569c270b948b80a8ba09591ce7bdb15be887a74/src/contracts/interfaces/IPool.sol",
+    "interface_sha256": "63b0f5fc154fa5e485a59835e35a3bdcd2c3cd701e7d9466bb9ccc4b91f18991"
+  },
+  "kamino": {
+    "sdk_layout": "https://github.com/Kamino-Finance/klend-sdk/blob/6a26d6f1b5afb29953ffd139ee8c0c4ca5f26ce6/src/@codegen/klend/accounts/Obligation.ts",
+    "layout_sha256": "9736916a5c7b27d0729ee880ae2ddfc7babbf9a6dbc01be6ba21934b8e2cff13",
+    "rust": "https://github.com/Kamino-Finance/klend/blob/c3258aaab68c1820fb0e34cab33d0d5e09ebf118/programs/klend/src/lending_market/lending_operations.rs",
+    "rust_sha256": "795b5bb2dec48f5794a62bf09d5545dec49f0ba250fe6d67bbf760d2ea1930e7"
+  },
+  "multicall": {
+    "interface": "https://github.com/mds1/multicall3/blob/main/src/Multicall3.sol",
+    "source_sha256": "2054218939d3fa0f52f8ce1a33658d570a550671f63197356ee5744f7e188b1e",
+    "address": "0xca11bde05977b3631167028862be2a173976ca11"
+  }
+}

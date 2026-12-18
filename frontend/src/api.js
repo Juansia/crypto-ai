@@ -32,7 +32,7 @@ function entryPath(symbol, suffix, cohort) {
   return `/api/entry/${encodeURIComponent(symbol)}${suffix}` + (cohort ? "?" + new URLSearchParams({ cohort }) : "");
 }
 export const entryCases = (symbol, cohort, signal) => getJson(entryPath(symbol, "/cases", cohort), { signal }).then(r => r.json());
-export const freezeCases = (symbol, id, signal, policy = "pilot_v1", reconstruct = false) => getJson(entryPath(symbol, "/cohorts/" + encodeURIComponent(id)) + "?" + new URLSearchParams({ policy_version: policy, reconstruct }), { method: "POST", signal }).then(r => r.json());
+export const freezeCases = (symbol, id, signal, policy = "pilot_v1", reconstruct = false) => getJson(entryPath(symbol, "/cohorts/" + encodeURIComponent(id)) + "?" + new URLSearchParams({ policy_version: policy, reconstruct, include_replay: reconstruct }), { method: "POST", signal }).then(r => r.json());
 export const runEntry = async (symbol, cohort, signal, onEvent, policy = "pilot_v1", profile = "economy") =>
   readEvents(await getJson(entryPath(symbol, "", cohort) + (cohort ? "&" : "?") + new URLSearchParams({ policy_version: policy, profile }), { signal }), onEvent);
 
@@ -48,8 +48,8 @@ function writeJson(path, method, payload) {
 }
 export const saveLabel = (reviewer, roundId, id, label, evidence, evidenceCitation) =>
   writeJson(`/api/intent-labels/${reviewer}/${encodeURIComponent(id)}`, "PUT", { round_id: roundId, label, evidence, evidence_citation: evidenceCitation });
-export const submitLabels = (reviewer, roundId) =>
-  writeJson(`/api/intent-labels/${reviewer}/submission`, "POST", { round_id: roundId });
+export const submitLabels = (reviewer, roundId, reviewerId) =>
+  writeJson(`/api/intent-labels/${reviewer}/submission`, "POST", { round_id: roundId, reviewer_id: reviewerId });
 export const fetchAdjudication = () => getJson("/api/intent-adjudication").then((r) => r.json());
 export const saveAdjudication = (roundId, id, label, reason, adjudicator, evidenceCitation) =>
   writeJson(`/api/intent-adjudication/${encodeURIComponent(id)}`, "PUT", { round_id: roundId, label, reason, adjudicator, evidence_citation: evidenceCitation });

@@ -13,6 +13,11 @@ from app.stage_a_transport import structured_chat
 from experiments import kalshi_rq1 as legacy, stage_a_base_pair as pilot, stage_a_series as series
 
 
+requires_pilot = pytest.mark.skipif(
+    not (legacy.PILOT / "observations/ETH/snapshot.json").is_file(), reason="Requires the private five-coin pilot"
+)
+
+
 def test_retry_after():
     date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=60))
     assert 55 < limits.retry_after(date) <= 60
@@ -91,6 +96,7 @@ async def test_stop_also_blocks_queued_requests(glm,code,delay,reason,n):
 
 
 @pytest.mark.anyio
+@requires_pilot
 async def test_recovery_keeps_parent_and_counts_all_attempts(tmp_path,monkeypatch):
     calls=[]
     async def fake(http,system,user,required,provider):

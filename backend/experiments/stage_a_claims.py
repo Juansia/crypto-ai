@@ -7,6 +7,7 @@ from pathlib import Path
 from app.stage_a_artifacts import digest, leaves, stamp, write
 
 LABELS={"supported","contradicted","insufficiently_evidenced","nonfactual"}
+BLINDED_VERSION = "final_explanation_v1"
 TREND=re.compile(r"\b(rose|fell|increased|decreased|rising|falling|improved|worsened)\b",re.I)
 
 
@@ -15,10 +16,13 @@ def atomic(text):
     return [s.strip(" ,") for s in re.split(r"(?<=[.!?])\s+|;\s*|\s+(?:and|but|while|whereas)\s+(?=[^.,;!?]{0,55}\b(?:rose|fell|is|are|was|were|increased|decreased|remains?)\b)",text,flags=re.I) if s.strip()]
 
 
-def packet(raw,view,snapshot_id,manifest,when):
+def packet(raw,view,snapshot_id,manifest,when, *, final_only=False):
     claims=[]
     structured=raw.get("claims",[])
     note={k:raw[k] for k in ("bull_case","bear_case","answer","risk_notes") if k in raw}
+    if final_only:
+        review = raw.get("risk_review", {})
+        note.update({k: review[k] for k in ("disagreement", "reconsider_if") if k in review})
     visible_fields=dict(leaves(view))
     # Each mask can stand for a different rejected statement. Only merge visible text.
     passages = {}
@@ -30,6 +34,10 @@ def packet(raw,view,snapshot_id,manifest,when):
             pieces = re.split(r"(?<=\[unverified\])\s+(?=\[unverified\])", passage)
             for text in pieces:
                 key = len(passages) if "[unverified]" in text else text.rstrip(".,;:!?").strip()
+                if final_only and claim is not None and key not in passages:
+                    # Structured citations can link a final passage, but are
+                    # not additional user-visible assertions in their own right.
+                    continue
                 _, links = passages.setdefault(key, (text, []))
                 if claim is not None:
                     links.append(claim)
@@ -47,6 +55,12 @@ def packet(raw,view,snapshot_id,manifest,when):
                        "evidence_fields":evidence_fields,
                        "unit_or_window":[c["unit_or_window"] for c in links] or ["missing_link"],
                        "requires_multi_timestamp":bool(TREND.search(text)),"label":""})
+    if final_only:
+        # The alias is unique per explanation. No generation clock, method
+        # names, private checkpoint metadata or role-specific field names.
+        # Avoid leaking the single/debate schema through a fixed line count.
+        return {"schema_version": BLINDED_VERSION, "snapshot_id": snapshot_id,
+                "note": " ".join(note.values()), "evidence": view, "claims": claims}
     return {**stamp(when),"snapshot_id":snapshot_id,"note":note,"evidence":view,"claims":claims,
             "blinding_note":"Explicit venue citations may identify supplementary evidence."}
 
@@ -64,8 +78,14 @@ def audit(packet,labels):
             "decidable_fraction":sum(v!="insufficiently_evidenced" for v in factual)/len(factual) if factual else None}
 
 
+def _review_metadata(packet):
+    if packet.get("schema_version") == BLINDED_VERSION:
+        return {"schema_version": BLINDED_VERSION}
+    return stamp(packet["utc_timestamp"])
+
+
 def submission_template(packet):
-    return {**stamp(packet["utc_timestamp"]), "packet_hash":digest(packet),
+    return {**_review_metadata(packet), "packet_hash":digest(packet),
             "allowed_labels":sorted(LABELS), "labels":{c["claim_id"]:"" for c in packet["claims"]}}
 
 
@@ -113,4 +133,4 @@ if __name__=="__main__":
         result=minicheck(p,MiniCheck(model_name="flan-t5-large"),labels)
     if a.output.exists() or a.output.resolve() in (a.packet.resolve(),a.labels.resolve()):
         parser.error("Choose a new output file")
-    write(a.output,{**stamp(p["utc_timestamp"]),"kind":a.mode,"packet_hash":digest(p),**result})
+    write(a.output,{**_review_metadata(p),"kind":a.mode,"packet_hash":digest(p),**result})

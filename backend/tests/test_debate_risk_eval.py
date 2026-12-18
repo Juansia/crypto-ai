@@ -61,6 +61,14 @@ async def test_blinded_round_and_four_arms(tmp_path):
     assert result["paired"] == 1 and result["accuracy"] == {
         "rules": 0, "single_fused": 1, "debate_market": 1, "debate_fused": 1}
     assert study.load(run / cid / "debate_fused/risk_manager.json")["checked_note"]["claims"][-1]["claim_text"] == "High-risk wallets: 1."
+    market, fused = [run / cid / name for name in ("debate_market", "debate_fused")]
+    roles = [p.name for p in market.glob("*.json") if p.name not in ("synthesis.json", "prediction.json")]
+    assert len(roles) == 10
+    for filename in roles:
+        left, right = study.load(market / filename), study.load(fused / filename)
+        assert (left["system"], left["temperature"]) == (right["system"], right["temperature"])
+        assert '"lending":' not in left["user"]
+        assert '"lending":' in right["user"]
 
 
 def test_paired_scores_separate_reversals_from_one_step_errors():

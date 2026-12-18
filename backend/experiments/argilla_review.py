@@ -10,7 +10,7 @@ def settings(rg, packet):
         fields=[rg.TextField(name=name) for name in ("case_id", "packet_hash", "cohort", "evidence")],
         questions=[
             rg.LabelQuestion(name="intent", labels=packet["labels"], required=True),
-            rg.TextQuestion(name="reason", required=False),
+            rg.TextQuestion(name="reason", required=True),
             rg.TextQuestion(name="evidence_citation", required=False),
         ],
     )

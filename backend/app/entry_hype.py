@@ -81,12 +81,14 @@ def _topic(address):
     return "0x" + "0" * 24 + address[2:]
 
 
-async def _events(http, start, end, topics):
+async def _events(http, start, end, topics, *, search=None):
     logs = await _rpc(http, "eth_getLogs", [{
         "address": POOL, "fromBlock": hex(start), "toBlock": hex(end), "topics": topics,
     }])
     if not isinstance(logs, list):
         raise ValueError("Invalid event list")
+    if search is not None:
+        search["windows"].append({"first_block": start, "last_block": end, "returned_logs": len(logs)})
     events = []
     for log in logs:
         if log.get("removed") or log["address"].lower() != POOL:
@@ -167,14 +169,16 @@ async def _boundary_position(http, event):
 
 async def loan_cases(http, before, limit=5):
     limit = max(1, min(5, limit))
+    search = dict(scope="HyperLend WHYPE pool logs", reserve=ASSET_CONTRACT, account_limit=limit,
+                  max_windows=8, blocks_per_window=4096, windows=[], interrupted=False)
     accounts = {}
     reason = None
     try:
         head, _ = await _anchor(http, before)
         end = head
-        for _ in range(8):
-            start = max(0, end - 4095)
-            logs = await _events(http, start, end, [list(onchain.EVENTS), _topic(ASSET_CONTRACT)])
+        for _ in range(search["max_windows"]):
+            start = max(0, end - search["blocks_per_window"] + 1)
+            logs = await _events(http, start, end, [list(onchain.EVENTS), _topic(ASSET_CONTRACT)], search=search)
             for event in sorted(logs, key=lambda e: (e["block"], e["log"]), reverse=True):
                 if event["token"] == ASSET_CONTRACT and event["t"] <= before.timestamp():
                     accounts.setdefault(event["account"], event)
@@ -184,9 +188,11 @@ async def loan_cases(http, before, limit=5):
                 break
             end = start - 1
     except ERRORS:
+        search["interrupted"] = True
         reason = "WHYPE discovery could not finish the archive scan."
     if not accounts:
-        return {"cases": [], "reason": reason or "No WHYPE pool cases in the bounded archive window."}
+        return {"cases": [], "reason": reason or "No WHYPE pool cases in the bounded archive window.",
+                "search_audit": search}
     try:
         history = await _account_history(http, accounts, head, min(e["t"] for e in accounts.values()) - 7 * DAY)
     except ERRORS:
@@ -209,7 +215,7 @@ async def loan_cases(http, before, limit=5):
             "evidence": {**state, "target": target or [event], "history": prior if complete else None,
                          "history_complete": complete, "pool": POOL},
         })
-    return {"cases": cases, "reason": reason}
+    return {"cases": cases, "reason": reason, "search_audit": search}
 
 
 def _recent_leverage(events):

@@ -147,14 +147,15 @@ async def _prior_evidence(http, case):
     return sorted(events, key=lambda event: event["event_time"])[-20:]
 
 
-async def _signatures_before(http, before):
+async def _signatures_before(http, before, search):
     candidates = []
     cursor = None
-    for _ in range(4):
+    for _ in range(search["max_pages"]):
         options = {"limit": SIGNATURE_PAGE, "commitment": "finalized"}
         if cursor:
             options["before"] = cursor
         rows = await _rpc(http, "getSignaturesForAddress", [LIQUIDITY_VAULT, options])
+        search["signature_page_sizes"].append(len(rows))
         for row in rows:
             if (row.get("err", True) is None and row.get("blockTime")
                     and row["blockTime"] < before.timestamp() and len(_base58(row.get("signature"))) == 64):
@@ -165,7 +166,7 @@ async def _signatures_before(http, before):
     return candidates[:SCAN_LIMIT]
 
 
-async def _live_cases(http, before, limit):
+async def _live_cases(http, before, limit, search):
     """Latest distinct affected owners from a bounded window of finalized vault activity."""
     if before.tzinfo is None or not 1 <= limit <= 5:
         raise ValueError("An aware cutoff and a limit of one to five cases are required.")
@@ -173,7 +174,8 @@ async def _live_cases(http, before, limit):
     owners = set()
     reason = None
     try:
-        signatures = await _signatures_before(http, before)
+        signatures = await _signatures_before(http, before, search)
+        search["selected_signatures"] = len(signatures)
         options = {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "finalized"}
         for start in range(0, len(signatures), 4):
             batch = signatures[start:start + 4]
@@ -182,6 +184,7 @@ async def _live_cases(http, before, limit):
             for signature, tx in zip(batch, results):
                 if isinstance(tx, Exception):
                     raise ValueError("Unreadable transaction in cohort window")
+                search["transactions_inspected"] += 1
                 for case in _cases_in_transaction(tx, signature, before):
                     if case["account"] not in owners:
                         owners.add(case["account"])
@@ -193,6 +196,7 @@ async def _live_cases(http, before, limit):
             if len(cases) == limit:
                 break
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        search["interrupted"] = True
         reason = "Solana RPC could not complete the finalized Kamino SOL transaction scan."
     histories = await asyncio.gather(*(_prior_evidence(http, case) for case in cases), return_exceptions=True)
     for case, history in zip(cases, histories):
@@ -226,16 +230,23 @@ async def loan_cases(http, before, limit=5):
     if before.tzinfo is None or not 1 <= limit <= 5:
         raise ValueError("An aware cutoff and a limit of one to five cases are required.")
     archive = _archived(before)
+    search = dict(scope="Finalized Kamino WSOL vault signatures with dated archive fallback",
+                  vault=LIQUIDITY_VAULT, account_limit=limit, max_pages=4, page_limit=SIGNATURE_PAGE,
+                  signature_page_sizes=[], transaction_limit=SCAN_LIMIT, selected_signatures=None,
+                  transactions_inspected=0, interrupted=False, archive_matches=len(archive),
+                  archive_considered=False)
     try:
-        data = await asyncio.wait_for(_live_cases(http, before, limit), timeout=40 if archive else 85)
+        data = await asyncio.wait_for(_live_cases(http, before, limit, search), timeout=40 if archive else 85)
     except asyncio.TimeoutError:
+        search["interrupted"] = True
         data = {"cases": [], "reason": "Solana RPC exceeded the live case discovery window."}
     if len(data["cases"]) == limit or not archive:
-        return data
+        return {**data, "search_audit": search}
+    search["archive_considered"] = True
     by_owner = {}
     for case in sorted(data["cases"] + archive, key=lambda c: datetime.fromisoformat(c["event_time"]), reverse=True):
         by_owner.setdefault(case["account"], case)
-    return {"cases": list(by_owner.values())[:limit],
+    return {"cases": list(by_owner.values())[:limit], "search_audit": search,
             "source": "Finalized Kamino WSOL instructions and dated archived Kamino cases",
             "reason": "The live scan was incomplete. Available dated WSOL archive cases supplement it."}
 

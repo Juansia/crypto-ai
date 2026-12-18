@@ -105,6 +105,7 @@ async def test_worst_position_and_unpriced_debt():
 
 
 @pytest.mark.anyio
+@pytest.mark.skipif(not sol.ARCHIVED_CASES.is_file(), reason="Requires the private Solana cohort")
 async def test_dated_archive_supplements_only_a_matching_real_cohort(monkeypatch):
     archive = json.loads(sol.ARCHIVED_CASES.read_text(encoding="utf-8"))
     cutoff = datetime.fromisoformat(archive["collected_at"])

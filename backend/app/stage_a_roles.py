@@ -68,8 +68,9 @@ async def invoke(chat, stage, schema, system, user, required, snapshot, profile,
                    "'4h reference entry is below SMA20' only when supported. Quote 24h price change "
                    "in signed percent units. Keep each factual statement in a separate sentence.")
     needs_lending = bool(require_lending and (evidence.get("lending") or {}).get("linked_cases", 0))
-    if needs_lending:
-        system += " Include a claim citing a lending field, its exact count and unit 'count'."
+    if require_lending:
+        system += (" If FACTS supplies lending.linked_cases greater than zero, include a claim "
+                   "citing a lending field, its exact count and unit 'count'.")
     record = {"stage":stage,"started":now(),"profile":profile,"status":"attempted","attempts":[],
               "temperature":temperature, "financial":financial, "require_lending":require_lending,
               "prompt_source_sha256":prompt_source_version(),"schema_sha256":digest(schema.model_json_schema()),

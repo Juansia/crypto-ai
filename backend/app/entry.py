@@ -236,12 +236,16 @@ def debate_inputs(cases, risks, cohort=None):
     for case in cases:
         risk = by_id.get(case["case_id"], {})
         provenance = case.get("provenance") or {}
-        citations = evidence.distress_citations(provenance) if provenance.get("state_status") == "exact" else []
-        sources.append({"receipt_replay_exact": provenance.get("state_status") == "exact",
+        status = provenance.get("state_status", "exact" if case.get("pre_state_exact") else "unknown")
+        if evidence.witness_check(provenance) == "inconsistent":
+            status = "unverified"
+        verified = status == "exact" and provenance.get("state_status") == "exact"
+        citations = evidence.distress_citations(provenance) if verified else []
+        sources.append({"receipt_replay_exact": verified,
                         "distress_citations": citations, "case_id": case["case_id"],
                         "account": case["account"], "transaction": case["tx_hash"],
                         "event_time": case["event_time"], "block_or_slot": case.get("block", case.get("slot")),
-                        "state_status": provenance.get("state_status", "exact" if case.get("pre_state_exact") else "unknown"),
+                        "state_status": status,
                         "trace_block_hash": provenance.get("block_hash"), "wallet_level": risk.get("level"),
                         "read_time": risk.get("chain_time") or risk.get("as_of"),
                         "read_block": (risk.get("observation") or {}).get("block", risk.get("slot")),
@@ -298,7 +302,8 @@ def decision(market, cases, risks, policy_version="pilot_v1", *, minimum_reviews
         wallet_breakdown[r["case_id"]] = {"qualifies": qualifies,
             "points": None if policy_version == "proposed_v1" else (6 if qualifies else 0)}
     qualified = sum(row["qualifies"] for row in wallet_breakdown.values())
-    reviewed = sum(c.get("pre_state_exact") is True and c.get("review_final") is True for c in cases)
+    reviewed = sum(c.get("pre_state_exact") is True and c.get("review_final") is True
+                   and evidence.witness_check(c.get("provenance") or {}) != "inconsistent" for c in cases)
     missing = []
     graded = policy_version in (market_grade.VERSION, market_grade.ZONED)
     blockers = []
@@ -323,6 +328,7 @@ def decision(market, cases, risks, policy_version="pilot_v1", *, minimum_reviews
     if policy_version == "proposed_v1":
         from experiments.intent_study import STAGE_C_CODEBOOK
         exact = [c for c in cases if c.get("provenance", {}).get("state_status") == "exact"
+                 and evidence.witness_check(c["provenance"]) != "inconsistent"
                  and c.get("review_final") is True and c.get("review_codebook_version") == evidence.BOOK
                  and c.get("review_label") in STAGE_C_CODEBOOK]
         missing = [m for m in missing if not m.startswith("C requires")]

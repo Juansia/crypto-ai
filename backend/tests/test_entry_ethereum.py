@@ -12,6 +12,7 @@ ACCOUNT = "0x" + "11" * 20
 TX = "0x" + "7f" * 32
 
 
+@pytest.mark.skipif(not eth.intent_study.OBSERVATIONS.is_file(), reason="Requires the private Aave observations")
 def test_archive_counts_real_contract_matches():
     cases = eth._archived(eth.CONTRACTS["ETH"], NOW)
     assert len({case["account"] for case in cases}) >= 5
@@ -41,7 +42,7 @@ def test_prior_review_and_exact_evidence_gate(tmp_path, monkeypatch):
     rnd = annotation.create_round(*args, path=db)["round_id"]
     for reviewer, label in [("A", "UP"), ("B", "DOWN")]:
         annotation.save_label(reviewer, rnd, "one", label, "checked", *args, path=db)
-        annotation.submit(reviewer, rnd, *args, path=db)
+        annotation.submit(reviewer, rnd, *args, path=db, identity=reviewer)
     assert not eth._archived(eth.CONTRACTS["AAVE"], NOW)[0]["review_final"]
     monkeypatch.setattr(annotation, "_timestamp", lambda: "2026-04-01T00:00:00+00:00")
     annotation.adjudicate(rnd, "one", "UP", "reviewed", "third", *args, path=db)

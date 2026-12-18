@@ -7,6 +7,7 @@ export default function LabelPage({ reviewer }) {
   const [index, setIndex] = useState(0);
   const [citation, setCitation] = useState("");
   const [note, setNote] = useState("");
+  const [reviewerId, setReviewerId] = useState("");
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -56,7 +57,7 @@ export default function LabelPage({ reviewer }) {
     setSaving(true);
     setError(null);
     try {
-      const { submitted_at } = await submitLabels(reviewer, round.round_id);
+      const { submitted_at } = await submitLabels(reviewer, round.round_id, reviewerId.trim());
       setRound({ ...round, submitted_at });
       setConfirming(false);
     } catch (failure) {
@@ -104,7 +105,11 @@ export default function LabelPage({ reviewer }) {
               {confirming ? (
                 <>
                   <p className="text-sm">Submitting freezes your labels and reasons.</p>
-                  <button type="button" onClick={submit} disabled={saving} className="rounded-md bg-ink px-4 py-2 text-sm font-semibold text-surface disabled:opacity-50">Confirm submission</button>
+                  <label className="text-sm font-semibold">Your assigned reviewer ID
+                    <input required disabled={saving} value={reviewerId} onChange={(event) => setReviewerId(event.target.value)}
+                      className="ml-2 rounded-md border border-rule bg-paper px-3 py-2 font-normal" />
+                  </label>
+                  <button type="button" onClick={submit} disabled={saving || !reviewerId.trim()} className="rounded-md bg-ink px-4 py-2 text-sm font-semibold text-surface disabled:opacity-50">Confirm submission</button>
                   <button type="button" onClick={() => setConfirming(false)} disabled={saving} className="text-sm underline underline-offset-2">Cancel</button>
                 </>
               ) : (
@@ -117,7 +122,7 @@ export default function LabelPage({ reviewer }) {
 
           {editable ? (
             <>
-              <label htmlFor="evidence" className="mt-5 block text-sm font-bold">Reason for this label</label>
+              <label htmlFor="evidence" className="mt-5 block text-sm font-bold">Explain the evidence before selecting a label</label>
               <input id="evidence" value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} className="mt-1 w-full rounded-md border border-rule bg-surface px-4 py-2 text-sm" />
               {round.classes.includes("DISTRESS_LIQUIDATION") && (
                 <label className="mt-3 block text-sm font-bold">
@@ -135,7 +140,7 @@ export default function LabelPage({ reviewer }) {
                     key={key}
                     type="button"
                     aria-pressed={current.label === key}
-                    disabled={saving || (key === "DISTRESS_LIQUIDATION" && !citation) || (key === "UNRESOLVED_RISK" && !note.trim())}
+                    disabled={saving || !note.trim() || (key === "DISTRESS_LIQUIDATION" && !citation)}
                     onClick={() => choose(key)}
                     className={`rounded-md border px-4 py-3 text-left disabled:opacity-50 ${current.label === key ? "border-ink bg-ink text-surface" : "border-rule bg-surface hover:border-ink"}`}
                   >

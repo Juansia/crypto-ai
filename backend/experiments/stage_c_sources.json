@@ -1,0 +1,19 @@
+{
+  "schema_version": "stage_c_v1",
+  "checked_on": "2026-12-01",
+  "ethereum": {
+    "address_book_source": "https://github.com/aave-dao/aave-address-book/blob/abbbf4a4046af0881317bf1fcaeb31b1722f5c91/src/AaveV3Ethereum.sol",
+    "sha256": "ffeba816559cfbfd10e953a98c78028ea815810a16a4df3e8153464ea9170cb9",
+    "pool_interface": "https://github.com/aave-dao/aave-v3-origin/blob/8305565ae342f1773c42cd2e4593f175fe5968a0/src/contracts/interfaces/IPool.sol",
+    "interface_sha256": "ee58bacafc0b033adeaf673da3b08130d9f3a9a3eb563f7f19a03240e488eba7",
+    "pool": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"
+  },
+  "hyperevm": {
+    "core_reference": "https://github.com/hyperlendx/hyperlend-core/tree/b569c270b948b80a8ba09591ce7bdb15be887a74",
+    "registry": "https://docs.hyperlend.finance/developer-documentation/contract-addresses",
+    "pool": "0x00a89d7a5a02160f20150ebea7a2b5e4879a1a8b"
+  },
+  "solana": {
+    "sdk_reference": "https://github.com/Kamino-Finance/klend-sdk/tree/6a26d6f1b5afb29953ffd139ee8c0c4ca5f26ce6"
+  }
+}

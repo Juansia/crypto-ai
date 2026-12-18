@@ -106,7 +106,7 @@ async def _last_block(http, before):
     return low
 
 
-async def _reserve_cases(http, before, contract, limit):
+async def _reserve_cases(http, before, contract, limit, search):
     end = await _last_block(http, before)
     start_time = STUDY_START.timestamp()
     cases = []
@@ -118,6 +118,7 @@ async def _reserve_cases(http, before, contract, limit):
             "address": onchain.AAVE_POOL, "fromBlock": hex(start), "toBlock": hex(end),
             "topics": [list(onchain.EVENTS), reserve_topic],
         }])
+        search["windows"].append({"first_block": start, "last_block": end, "returned_logs": len(logs)})
         for log in logs:
             topics = log["topics"]
             if (log.get("removed") or log["address"].lower() != onchain.AAVE_POOL
@@ -173,15 +174,19 @@ async def loan_cases(http, before, symbol, limit=5):
     contract = CONTRACTS[symbol.upper()]
     if before.tzinfo is None or limit < 1:
         raise ValueError("An aware decision time and positive account count are required.")
+    search = dict(scope="2024 scoped Aave archive then reserve-specific pool log fallback",
+                  reserve=contract, account_limit=limit, max_windows=MAX_WINDOWS,
+                  blocks_per_window=LOG_WINDOW, windows=[], archive_matches=None)
     if before < STUDY_START:
-        return {"cases": [], "source": "Before the 2024 Ethereum study"}
+        return {"cases": [], "source": "Before the 2024 Ethereum study", "search_audit": search}
     archived = await asyncio.to_thread(_archived, contract, before)
+    search["archive_matches"] = len(archived)
     picks = _recent(archived, limit)
     if len(picks) == limit:
         for case in picks:
             await _complete_evidence(http, case)
-        return {"cases": picks, "source": "2024 scoped Aave study"}
-    discovered = await _reserve_cases(http, before, contract, limit)
+        return {"cases": picks, "source": "2024 scoped Aave study", "search_audit": search}
+    discovered = await _reserve_cases(http, before, contract, limit, search)
     # Prefer the archived evidence when the same transaction–account pair is found again.
     merged = {c["case_id"]: c for c in discovered}
     merged.update({c["case_id"]: c for c in archived})
@@ -190,7 +195,8 @@ async def loan_cases(http, before, symbol, limit=5):
     # exhaust a public node's limit and leave otherwise available histories unread.
     for case in picks:
         await _complete_evidence(http, case)
-    return {"cases": picks, "source": "2024 scoped Aave study and reserve-specific Ethereum pool logs"}
+    return {"cases": picks, "source": "2024 scoped Aave study and reserve-specific Ethereum pool logs",
+            "search_audit": search}
 
 
 TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"

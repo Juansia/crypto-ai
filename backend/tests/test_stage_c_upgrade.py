@@ -31,6 +31,13 @@ def test_pilot_boundary(safe, exact, total, decision):
     assert (out["policy_version"], out["score"], out["decision"]) == ("pilot_v1", total, decision)
 
 
+def test_proposed_gate_withholds_credit_for_inconsistent_witness():
+    market, cases, wallets = sample()
+    cases[-1]["provenance"]["witness_version"] = "missing_ledger"
+    verdict = entry.decision(market, cases, wallets, "proposed_v1")
+    assert verdict["reviewed_cases"] == 4 and verdict["decision"] == "WAIT"
+
+
 def test_reduce_and_adverse_gate():
     market, cases, wallets = sample("reduce")
     assert entry.decision(market,cases,wallets)["score"] == 85
@@ -91,7 +98,9 @@ def test_argilla_import(tmp_path, monkeypatch):
     for record in records:
         record["responses"] = [
             dict(question_name="intent", value="SAVINGS", user_id="alice", status="submitted"),
-            dict(question_name="intent", value="REFINANCING", user_id="bob", status="draft")]
+            dict(question_name="intent", value="REFINANCING", user_id="bob", status="draft"),
+            dict(question_name="reason", value="Verified deposit", user_id="alice", status="submitted"),
+            dict(question_name="reason", value="Replacement borrowing", user_id="bob", status="submitted")]
     path = tmp_path/"answers.json"
     path.write_text(json.dumps({"argilla_records": records}))
     review.import_file(tmp_path, "A", path, "alice")
@@ -122,7 +131,7 @@ def test_external_review(tmp_path, monkeypatch):
     review.export(coin,cohort,folder,STAMP)
     review.export(coin,cohort,folder,STAMP)
     manifest,state,db=review.inputs(folder)
-    first=[{"case_id": k,"cohort":cohort,"packet_hash":v,"label":"savings"}
+    first=[{"case_id": k,"cohort":cohort,"packet_hash":v,"label":"savings","evidence":"Verified deposit"}
            for k,v in manifest["packets"].items()]
     def send(role,identity,rows):
         file=tmp_path/(role+".json")
@@ -161,7 +170,8 @@ def test_label_studio_import(tmp_path, monkeypatch):
     review.export("ETH",cohort,tmp_path,STAMP)
     tasks = review.load(tmp_path/"tasks.json")
     for task in tasks:
-        task["annotations"] = [{"completed_by":7,"result":[{"from_name":"intent","value":{"choices":["SAVINGS"]}}]}]
+        task["annotations"] = [{"completed_by":7,"result":[{"from_name":"intent","value":{"choices":["SAVINGS"]}},
+                                                        {"from_name":"reason","value":{"text":["Verified deposit"]}}]}]
     f = tmp_path/"results.json"
     f.write_text(json.dumps(tasks))
     review.import_file(tmp_path,"A",f)
@@ -176,6 +186,8 @@ def test_label_studio_import(tmp_path, monkeypatch):
 
 def test_eth_archive_reproduces_original():
     root=Path(__file__).resolve().parents[1]/"experiments/results"
+    if not (root/"staged_research/eth_trace_final.json").is_file():
+        pytest.skip("Requires the original private Ethereum trace")
     old=json.loads((root/"staged_research/eth_trace_final.json").read_bytes())
     new=json.loads((root/"stage_c_v1/ETH/replay.json").read_bytes())
     assert [c["case_id"] for c in old["cases"]] == [c["case_id"] for c in new["cases"]]
@@ -289,6 +301,7 @@ async def test_wallet_count_and_solana_errors(monkeypatch):
 
 @pytest.mark.anyio
 async def test_freeze_errors_and_expired_wallet(monkeypatch):
+    from datetime import timedelta
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from app import main
@@ -303,14 +316,24 @@ async def test_freeze_errors_and_expired_wallet(monkeypatch):
     with pytest.raises(main.HTTPException) as exc:
         await main.freeze_entry_cases("ETH", "a"*64, reconstruct=True)
     assert exc.value.status_code == 502
-    wallets[0]["chain_time"] = STAMP
+    # Exactly at the freshness limit before the debate, then just beyond it.
+    now = entry.timestamp(STAMP)
+    monkeypatch.setattr(main, "datetime", SimpleNamespace(now=lambda tz: now))
+    for wallet in wallets:
+        wallet["chain_time"] = STAMP
+    wallets[0]["chain_time"] = (now - timedelta(seconds=entry.MAX_CHAIN_AGE)).isoformat()
     monkeypatch.setattr(entry, "get_cases", AsyncMock(return_value={"cases": cases}))
     monkeypatch.setattr(entry, "wallet_reads", AsyncMock(return_value=wallets))
     async def debate(*args, **kwargs):
+        nonlocal now
+        yield "facts", {"as_of": now.isoformat(), "technical": {"1d": {}}}
+        now += timedelta(microseconds=1)
         yield "synthesis", market
     monkeypatch.setattr(main, "_analysis_events", debate)
     response = await main.run_entry("ETH")
     events = {s.splitlines()[0][7:]: json.loads(s.splitlines()[1][6:]) async for s in response.body_iterator}
+    assert events["market"]["lending"]["counts"]["usable_wallets"] == 5
+    assert events["lending"]["wallets"][0]["cutoff_status"] == "expired"
     assert events["result"]["freshness_warning"] == {"case_ids": ["0"], "debated_usable": 5, "decision_usable": 4}
     assert events["result"]["decision"] == "WAIT"
 

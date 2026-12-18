@@ -88,6 +88,8 @@ def historical(case):
             and audit.get("network") == case.get("network")
             and matches("contract_or_mint", "asset_contract")):
         return dict(points=None, reason="Requires a verified transaction replay for this wallet.")
+    if stage_c_evidence.witness_check(audit) == "inconsistent":
+        return dict(points=None, reason="Reserve transfers do not reconcile with the saved balance check.")
     before = historical_buffer(trace.get("before") or {})
     after = historical_buffer(trace.get("after") or {})
     if before is None or after is None:
